@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "aeroquanta/telemetry/v1",
+  "title": "DroneTelemetry",
+  "description": "Periodic state report published by a drone edge node to the drone.telemetry topic.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "drone_id", "ts", "lat", "lon", "alt_m", "heading_deg", "speed_mps", "battery_pct", "status"],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "drone_id":    { "type": "string", "pattern": "^drone-[0-9]{3,}$" },
+    "ts":          { "type": "string", "format": "date-time", "description": "UTC time the reading was taken (ISO 8601)" },
+    "lat":         { "type": "number", "minimum": -90,  "maximum": 90 },
+    "lon":         { "type": "number", "minimum": -180, "maximum": 180 },
+    "alt_m":       { "type": "number", "minimum": 0,    "maximum": 500, "description": "Altitude above ground, meters" },
+    "heading_deg": { "type": "number", "minimum": 0,    "exclusiveMaximum": 360 },
+    "speed_mps":   { "type": "number", "minimum": 0,    "maximum": 100 },
+    "battery_pct": { "type": "number", "minimum": 0,    "maximum": 100 },
+    "status": {
+      "enum": ["IDLE", "EN_ROUTE", "HOLDING", "LANDING", "LANDED", "LOW_BATTERY", "EMERGENCY"]
+    },
+    "destination_vertiport": { "type": ["string", "null"] }
+  }
+}

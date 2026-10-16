@@ -1,0 +1,24 @@
+{
+  "passed": true,
+  "checks": {
+    "all_drones_tracked": true,
+    "no_message_loss": true,
+    "latency_ok": true
+  },
+  "drones": 10,
+  "drones_tracked": 10,
+  "missing_drones": [],
+  "telemetry_sent": 300,
+  "telemetry_received": 300,
+  "latency_ms": {
+    "p50": 24.3,
+    "p95": 41.6,
+    "max": 91.6
+  },
+  "run": {
+    "started_at": "2026-10-16T16:58:45.116198+00:00",
+    "duration_s": 30,
+    "interval_s": 1.0,
+    "seed": 7
+  }
+}

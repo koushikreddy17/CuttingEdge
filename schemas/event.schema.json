@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "aeroquanta/event/v1",
+  "title": "EdgeEvent",
+  "description": "Discrete event published by any edge node (drone, vertiport, weather, no-fly-zone monitor) to the drone.events topic.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "event_id", "source_id", "source_type", "ts", "event_type", "severity"],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "event_id":    { "type": "string", "description": "UUID, lets consumers ignore duplicates" },
+    "source_id":   { "type": "string" },
+    "source_type": { "enum": ["DRONE", "VERTIPORT", "WEATHER", "NO_FLY_ZONE", "EMERGENCY_DETECTOR"] },
+    "ts":          { "type": "string", "format": "date-time" },
+    "event_type": {
+      "enum": [
+        "OBSTACLE_DETECTED",
+        "LOW_BATTERY",
+        "EMERGENCY",
+        "LANDING_ZONE_BLOCKED",
+        "PAD_STATUS_CHANGED",
+        "WEATHER_ALERT",
+        "NO_FLY_ZONE_UPDATE"
+      ]
+    },
+    "severity": { "enum": ["INFO", "WARNING", "CRITICAL"] },
+    "lat":      { "type": ["number", "null"], "minimum": -90,  "maximum": 90 },
+    "lon":      { "type": ["number", "null"], "minimum": -180, "maximum": 180 },
+    "details":  { "type": "object", "description": "Event-specific payload, e.g. obstacle class and confidence" }
+  }
+}

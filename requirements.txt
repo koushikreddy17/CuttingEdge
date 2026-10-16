@@ -1,0 +1,21 @@
+# Milestone 1 (US1): communication + storage
+confluent-kafka>=2.3
+psycopg[binary]>=3.1
+jsonschema>=4.20
+rfc3339-validator>=0.1.4   # lets jsonschema check "date-time" fields
+numpy>=1.26
+pytest>=8.0
+
+# Milestone 2: optimization (uncomment when you get there)
+# networkx>=3.2
+# ortools>=9.8
+# qiskit>=1.0
+# qiskit-aer>=0.14
+# qiskit-optimization>=0.6
+# dwave-ocean-sdk>=6.0
+
+# Later: gRPC, AI/CV
+# grpcio>=1.60
+# grpcio-tools>=1.60
+# torch
+# ultralytics

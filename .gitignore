@@ -1,0 +1,11 @@
+.venv/
+__pycache__/
+*.pyc
+.env
+.DS_Store
+.vscode/
+*.egg-info/
+# Model weights and large data
+*.pt
+*.onnx
+data/raw/

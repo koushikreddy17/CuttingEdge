@@ -1,0 +1,53 @@
+services:
+  kafka:
+    image: apache/kafka:3.9.0
+    container_name: aeroquanta-kafka
+    ports:
+      - "9092:9092"
+    # Single-node KRaft broker (no ZooKeeper), reachable from your Mac at localhost:9092.
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 > /dev/null 2>&1"]
+      interval: 5s
+      timeout: 10s
+      retries: 20
+      start_period: 10s
+
+  # One-shot job: creates the project's topics, then exits.
+  # It shares the broker's network so "localhost:9092" reaches the broker.
+  kafka-init:
+    image: apache/kafka:3.9.0
+    container_name: aeroquanta-kafka-init
+    network_mode: "service:kafka"
+    depends_on:
+      kafka:
+        condition: service_healthy
+    entrypoint: ["/bin/bash", "-c"]
+    command:
+      - |
+        set -e
+        T=/opt/kafka/bin/kafka-topics.sh
+        $$T --bootstrap-server localhost:9092 --create --if-not-exists --topic drone.telemetry  --partitions 6 --replication-factor 1
+        $$T --bootstrap-server localhost:9092 --create --if-not-exists --topic drone.events     --partitions 3 --replication-factor 1
+        $$T --bootstrap-server localhost:9092 --create --if-not-exists --topic vertiport.status --partitions 3 --replication-factor 1
+        echo "Topics:"; $$T --bootstrap-server localhost:9092 --list
+    restart: "no"
+
+  postgres:
+    image: postgres:16
+    container_name: aeroquanta-postgres
+    environment:
+      POSTGRES_USER: aeroquanta
+      POSTGRES_PASSWORD: aeroquanta
+      POSTGRES_DB: aeroquanta
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U aeroquanta -d aeroquanta"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  pgdata:
