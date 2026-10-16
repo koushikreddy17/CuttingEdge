@@ -1,8 +1,40 @@
-# AeroQuanta
+<h1>Cutting Edge - Group 4</h1>
 
+<h2>Project</h2>
+
+<h3>
 Quantum-Assisted Dynamic Routing and Scheduling for AAM Traffic Management.
+</h3>
+<p>AeroQuanta is a Cloud–Edge–Quantum framework for dynamically optimizing AAM vehicle routing and scheduling under changing traffic and operational conditions.</p>
 
-A hybrid Cloud–Edge–Quantum system: edge nodes (drones, vertiports, weather/no-fly-zone services) stream state to the cloud over Kafka; the cloud keeps fleet and airspace state, runs quantum (QAOA / annealing) and classical optimizers, and sends routing and slot decisions back over gRPC.
+<h2>Team</h2>
+
+<table>
+  <tr>
+    <th>Name</th>
+    <th>Role</th>
+  </tr>
+  <tr>
+    <td>Koushik Reddy Sudireddy</td>
+    <td>Cloud &amp; Edge Infrastructure Lead</td>
+  </tr>
+  <tr>
+    <td>Pavan Krishna Yarlagadda</td>
+    <td>Quantum Algorithms &amp; Graph Optimization Lead</td>
+  </tr>
+</table>
+
+<h2>Trello Board</h2>
+
+<p>
+<a href="https://trello.com/b/xNjMihHZ/cuttingedge4">
+Trello - Cutting Edge 4
+</a>
+</p>
+
+## How it works
+
+Edge nodes (drones, vertiports, weather and no-fly-zone services) stream state to the cloud over Kafka. The cloud keeps fleet and airspace state, runs quantum (QAOA / annealing) and classical optimizers, and sends routing and slot decisions back over gRPC.
 
 ## Repository layout
 
