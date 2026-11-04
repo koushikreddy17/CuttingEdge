@@ -41,13 +41,13 @@ Edge nodes (drones, vertiports, weather and no-fly-zone services) stream state t
 ```
 common/          shared config + schema validation helpers
 schemas/         JSON message schemas (telemetry, events)
-edge/            drone_node (fake drone publisher), vertiport_node, other_services
+edge/            drone_node (fake drone publisher), vertiport_node (fake vertiports), other_services
 cloud/           ingestion (Fleet State Manager), fleet_coordination, route_schedule
 optimization/    quantum/, classical/, QUBO formulations
 proto/           gRPC .proto definitions
 simulation/      traffic & scenario generator
 deploy/          docker-compose.yml (Kafka, topic setup, Postgres)
-tests/           unit tests + US1 end-to-end test
+tests/           unit tests + US1 / US2 end-to-end tests
 evaluation/      benchmark results and plots
 ```
 
@@ -61,7 +61,7 @@ python3 -m venv .venv
 source .venv/bin/activate
 pip install --upgrade pip
 pip install -r requirements.txt
-pytest                      # 5 unit tests, no Kafka/DB needed
+pytest                      # 12 unit tests, no Kafka/DB needed
 ```
 
 > Run every command from the **repo root**, with the venv activated (`source .venv/bin/activate`).
@@ -122,6 +122,41 @@ docker compose -f deploy/docker-compose.yml down       # keeps data
 docker compose -f deploy/docker-compose.yml down -v    # also wipes the database
 ```
 
+## Run the US2 pipeline (vertiport slot status)
+
+Needs the stack from US1 step 1 (Kafka + Postgres). **Restart the Fleet State Manager** if it was already running, so it subscribes to `vertiport.status` and creates the new tables.
+
+**1. Terminal 1 — Fleet State Manager** (same as US1)
+
+```
+python -m cloud.ingestion.fleet_state_manager
+```
+
+**2. Terminal 2 — 5 simulated vertiports**
+
+```
+python -m edge.vertiport_node.fake_vertiport
+```
+
+Each vertiport simulates its pads, a local landing queue and a rolling 5-minute slot table (30 s windows), and publishes a snapshot every 2 s. Pad blockages are also published as `PAD_STATUS_CHANGED` / `LANDING_ZONE_BLOCKED` events on `drone.events`. Look at the data:
+
+```
+docker exec -it aeroquanta-postgres psql -U aeroquanta -c "SELECT vertiport_id, status, pads_available, pads_total, queue_length FROM vertiport_state ORDER BY vertiport_id;"
+docker exec -it aeroquanta-postgres psql -U aeroquanta -c "SELECT slot_id, start_ts, state, purpose, reserved_by FROM vertiport_slots WHERE vertiport_id='VP-CENTRAL' ORDER BY start_ts, pad_id LIMIT 12;"
+docker exec -it aeroquanta-postgres psql -U aeroquanta -c "SELECT vertiport_id, count(*) FILTER (WHERE state='AVAILABLE') AS open_slots FROM vertiport_slots WHERE start_ts > now() GROUP BY 1;"
+docker exec -it aeroquanta-postgres psql -U aeroquanta -c "SELECT ts, source_id, event_type, severity, details FROM events WHERE source_type='VERTIPORT' ORDER BY ts DESC LIMIT 10;"
+```
+
+**3. End-to-end test**
+
+Stop the fake vertiports (`Ctrl+C`), keep the Fleet State Manager running, then:
+
+```
+python -m tests.e2e_vertiport_test
+```
+
+It streams all 5 vertiports for 30 s and checks that every vertiport is tracked, no snapshot was lost, the slot table holds exactly `pads x 10` current slots per vertiport, `pads_available` matches the stored pad states, and p95 latency (snapshot timestamp → stored in Postgres) is under 500 ms. Results are saved to `evaluation/results/` for US9.
+
 ## Message schemas
 
 | Topic | Schema | Key | Producer |
@@ -152,7 +187,7 @@ Both the publisher and the Fleet State Manager validate every message. Invalid m
 
 - [x] **US0** – AAM research & planning
 - [x] **US1** – Live telemetry streaming (repo + compose, schemas, Kafka topics, drone publisher, Fleet State Manager, 10-drone E2E test)
-- [ ] **US2** – Vertiport slot status
+- [x] **US2** – Vertiport slot status (vertiport edge node, pad/slot/queue model, `vertiport.status` schema, cloud ingestion into 3 tables, E2E test)
 - [ ] **US3** – Containerized & scalable deployment
 - [ ] **US4** – Classical route optimizer
 - [ ] **US5** – Quantum route optimizer
