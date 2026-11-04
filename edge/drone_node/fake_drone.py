@@ -13,7 +13,9 @@ Run from the repo root:
 import argparse
 import json
 import math
+import os
 import random
+import re
 import signal
 import time
 import uuid
@@ -22,11 +24,12 @@ from datetime import datetime, timezone
 from confluent_kafka import Producer
 
 from common import config, schemas
+from common.vertiports import SITES
 
 # Rough box around Denton, TX. Change to any city you like.
 LAT_RANGE = (33.18, 33.25)
 LON_RANGE = (-97.17, -97.08)
-VERTIPORTS = ["VP-NORTH", "VP-SOUTH", "VP-EAST", "VP-WEST", "VP-CENTRAL"]
+VERTIPORTS = list(SITES)  # drones fly between the real vertiport locations (US2)
 METERS_PER_DEG_LAT = 111_320
 
 
@@ -49,9 +52,10 @@ class FakeDrone:
         self._new_destination()
 
     def _new_destination(self):
-        self.dest = self.rng.choice(VERTIPORTS)
-        self.dest_lat = self.rng.uniform(*LAT_RANGE)
-        self.dest_lon = self.rng.uniform(*LON_RANGE)
+        # Next trip goes to a different vertiport than the one just reached.
+        options = [v for v in VERTIPORTS if v != getattr(self, "dest", None)]
+        self.dest = self.rng.choice(options)
+        self.dest_lat, self.dest_lon, _ = SITES[self.dest]
 
     def step(self, dt: float) -> list[dict]:
         """Advance the drone by dt seconds. Returns any events produced this tick."""
@@ -163,9 +167,25 @@ class DronePublisher:
         return self.producer.flush(timeout)
 
 
-def make_fleet(n: int, seed: int | None = None) -> list[FakeDrone]:
+IDS_PER_REPLICA = 1000
+
+
+def resolve_first_id(value: str, hostname: str) -> int:
+    """'auto' -> first drone number from the StatefulSet pod ordinal in the hostname
+    (drone-sim-2 -> 2001), so every replica publishes its own drones [US3]."""
+    if value != "auto":
+        return int(value)
+    match = re.search(r"-(\d+)$", hostname)
+    if not match:
+        raise SystemExit(f"--first-id auto needs a hostname ending in -<number>, got {hostname!r}")
+    return int(match.group(1)) * IDS_PER_REPLICA + 1
+
+
+def make_fleet(n: int, seed: int | None = None, first_id: int = 1) -> list[FakeDrone]:
+    """n drones numbered from first_id. Give each running publisher its own range
+    (e.g. replica k uses first_id = k*1000 + 1) so scaled-out replicas never share ids."""
     rng = random.Random(seed)
-    return [FakeDrone(f"drone-{i:03d}", rng) for i in range(1, n + 1)]
+    return [FakeDrone(f"drone-{i:03d}", rng) for i in range(first_id, first_id + n)]
 
 
 def main():
@@ -174,6 +194,9 @@ def main():
     parser.add_argument("--interval", type=float, default=1.0, help="seconds between ticks")
     parser.add_argument("--duration", type=float, default=0, help="stop after N seconds (0 = run until Ctrl+C)")
     parser.add_argument("--seed", type=int, default=None, help="random seed for repeatable runs")
+    parser.add_argument("--first-id", default="1",
+                        help="number of the first drone (default 1 = drone-001). 'auto' derives it from the "
+                             "Kubernetes pod name: drone-sim-0 -> 1, drone-sim-1 -> 1001, drone-sim-2 -> 2001")
     args = parser.parse_args()
 
     running = True
@@ -186,9 +209,11 @@ def main():
     signal.signal(signal.SIGTERM, stop)
 
     pub = DronePublisher()
-    fleet = make_fleet(args.drones, args.seed)
-    print(f"[fake_drone] {len(fleet)} drones -> '{config.TOPIC_TELEMETRY}' + '{config.TOPIC_EVENTS}' "
-          f"on {config.KAFKA_BOOTSTRAP} (Ctrl+C to stop)")
+    if args.first_id == "auto" and args.drones > IDS_PER_REPLICA:
+        raise SystemExit(f"--first-id auto allows at most {IDS_PER_REPLICA} drones per replica")
+    fleet = make_fleet(args.drones, args.seed, resolve_first_id(args.first_id, os.getenv("HOSTNAME", "")))
+    print(f"[fake_drone] {len(fleet)} drones ({fleet[0].id} to {fleet[-1].id}) -> "
+          f"'{config.TOPIC_TELEMETRY}' + '{config.TOPIC_EVENTS}' on {config.KAFKA_BOOTSTRAP} (Ctrl+C to stop)")
 
     start = time.monotonic()
     ticks = 0

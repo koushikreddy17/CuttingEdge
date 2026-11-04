@@ -5,6 +5,7 @@ jsonschema>=4.20
 rfc3339-validator>=0.1.4   # lets jsonschema check "date-time" fields
 numpy>=1.26
 pytest>=8.0
+pyyaml>=6.0                # US3 deployment tests read the Kubernetes manifests
 
 # Milestone 2: optimization (uncomment when you get there)
 # networkx>=3.2

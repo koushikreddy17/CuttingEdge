@@ -1,0 +1,15 @@
+# Deploy everything:   kubectl apply -k deploy/k8s
+# Remove everything:   kubectl delete -k deploy/k8s
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: aeroquanta
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: aeroquanta
+resources:
+  - namespace.yaml
+  - config.yaml
+  - postgres.yaml
+  - kafka.yaml
+  - fleet-state-manager.yaml
+  - simulators.yaml

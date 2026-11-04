@@ -1,0 +1,12 @@
+# Keep the build context small; Dockerfiles COPY only what each service needs.
+.git
+.venv
+**/__pycache__
+**/*.pyc
+.pytest_cache
+.DS_Store
+.vscode
+evaluation/
+tests/
+deploy/k8s/
+*.md

@@ -1,0 +1,5 @@
+# Runtime packages for the cloud service images (Fleet State Manager).
+confluent-kafka>=2.3
+psycopg[binary]>=3.1
+jsonschema>=4.20
+rfc3339-validator>=0.1.4

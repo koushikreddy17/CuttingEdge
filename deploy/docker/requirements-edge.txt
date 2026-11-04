@@ -1,0 +1,4 @@
+# Runtime packages for the edge simulator images (drone, vertiport). No database client.
+confluent-kafka>=2.3
+jsonschema>=4.20
+rfc3339-validator>=0.1.4

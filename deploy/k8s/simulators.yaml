@@ -1,0 +1,72 @@
+# Edge simulators. In a real system these run on the drones and at the vertiports; here they
+# run in the cluster as stand-ins so the whole pipeline can be started with one command.
+
+# Drone fleet  —  edge tier, scalable. Each replica publishes its own 10 drones:
+#   drone-sim-0 -> drone-001..010, drone-sim-1 -> drone-1001..1010, drone-sim-2 -> drone-2001..2010
+#   kubectl -n aeroquanta scale statefulset drone-sim --replicas=3
+# A StatefulSet (not a Deployment) gives each pod a stable number, which sets its drone ids.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: drone-sim
+  labels: {app: drone-sim, tier: edge}
+spec:
+  serviceName: drone-sim
+  replicas: 1
+  podManagementPolicy: Parallel   # scale up and down all at once, not one pod at a time
+  selector:
+    matchLabels: {app: drone-sim}
+  template:
+    metadata:
+      labels: {app: drone-sim, tier: edge}
+    spec:
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 15
+      containers:
+        - name: drone-sim
+          image: aeroquanta/drone-sim:0.3.0
+          imagePullPolicy: IfNotPresent
+          args: ["--drones", "10", "--first-id", "auto"]
+          envFrom:
+            - configMapRef: {name: aeroquanta-config}
+          resources:
+            requests: {cpu: 25m, memory: 64Mi}
+            limits: {cpu: 250m, memory: 192Mi}
+---
+# Headless Service required by the StatefulSet (gives each pod a stable DNS name; no traffic).
+apiVersion: v1
+kind: Service
+metadata:
+  name: drone-sim
+  labels: {app: drone-sim, tier: edge}
+spec:
+  clusterIP: None
+  selector: {app: drone-sim}
+---
+# Vertiports  —  edge tier. One replica simulates all 5 fixed vertiports, so keep replicas at 1:
+# a second copy would publish the same vertiports twice.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: vertiport-sim
+  labels: {app: vertiport-sim, tier: edge}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}      # never two copies during an update
+  selector:
+    matchLabels: {app: vertiport-sim}
+  template:
+    metadata:
+      labels: {app: vertiport-sim, tier: edge}
+    spec:
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 15
+      containers:
+        - name: vertiport-sim
+          image: aeroquanta/vertiport-sim:0.3.0
+          imagePullPolicy: IfNotPresent
+          envFrom:
+            - configMapRef: {name: aeroquanta-config}
+          resources:
+            requests: {cpu: 25m, memory: 64Mi}
+            limits: {cpu: 250m, memory: 192Mi}

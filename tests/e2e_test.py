@@ -83,9 +83,11 @@ def main() -> int:
     parser.add_argument("--max-p95-ms", type=float, default=500, help="latency threshold")
     parser.add_argument("--wait", type=float, default=10, help="max seconds to wait for consumer to catch up")
     parser.add_argument("--seed", type=int, default=7)
+    parser.add_argument("--first-id", type=int, default=90001,
+                        help="test drones are drone-90001.. so they never mix with running simulators")
     args = parser.parse_args()
 
-    fleet = make_fleet(args.drones, args.seed)
+    fleet = make_fleet(args.drones, args.seed, args.first_id)
     drone_ids = [d.id for d in fleet]
     pub = DronePublisher()
 
@@ -126,6 +128,7 @@ def main() -> int:
         "duration_s": args.duration,
         "interval_s": args.interval,
         "seed": args.seed,
+        "first_id": args.first_id,
     }
 
     RESULTS_DIR.mkdir(parents=True, exist_ok=True)

@@ -1,0 +1,32 @@
+# Fleet State Manager  —  cloud tier, scalable.
+#   kubectl -n aeroquanta scale deployment fleet-state-manager --replicas=3
+# Replicas share one Kafka consumer group, so Kafka splits the partitions between them.
+# Every topic has 6 partitions, so more than 6 replicas leaves some idle.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: fleet-state-manager
+  labels: {app: fleet-state-manager, tier: cloud}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: fleet-state-manager}
+  template:
+    metadata:
+      labels: {app: fleet-state-manager, tier: cloud}
+    spec:
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 15   # it stops cleanly on SIGTERM and leaves the group
+      containers:
+        - name: fleet-state-manager
+          image: aeroquanta/fleet-state-manager:0.3.0
+          imagePullPolicy: IfNotPresent    # built locally with deploy/build-images.sh
+          envFrom:
+            - configMapRef: {name: aeroquanta-config}
+          env:
+            - name: PG_DSN
+              valueFrom:
+                secretKeyRef: {name: postgres-credentials, key: PG_DSN}
+          resources:
+            requests: {cpu: 50m, memory: 96Mi}
+            limits: {cpu: 500m, memory: 256Mi}

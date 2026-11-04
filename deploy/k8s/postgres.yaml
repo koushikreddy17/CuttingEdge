@@ -1,0 +1,74 @@
+# PostgreSQL  —  cloud tier. One instance with a persistent volume.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: postgres-data
+spec:
+  accessModes: ["ReadWriteOnce"]
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: postgres
+  labels: {app: postgres, tier: cloud}
+spec:
+  replicas: 1                      # a single database; do not scale
+  strategy: {type: Recreate}       # never two pods on the same volume
+  selector:
+    matchLabels: {app: postgres}
+  template:
+    metadata:
+      labels: {app: postgres, tier: cloud}
+    spec:
+      enableServiceLinks: false
+      containers:
+        - name: postgres
+          image: postgres:16
+          ports:
+            - containerPort: 5432
+          envFrom:
+            - secretRef: {name: postgres-credentials}
+          env:
+            - name: PGDATA     # subfolder, so the volume's own files don't block initdb
+              value: /var/lib/postgresql/data/pgdata
+          readinessProbe:
+            exec:
+              command: ["sh", "-c", "pg_isready -U \"$POSTGRES_USER\" -d \"$POSTGRES_DB\""]
+            periodSeconds: 5
+          resources:
+            requests: {cpu: 100m, memory: 256Mi}
+            limits: {memory: 512Mi}
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/postgresql/data
+      volumes:
+        - name: data
+          persistentVolumeClaim: {claimName: postgres-data}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres
+  labels: {app: postgres, tier: cloud}
+spec:
+  selector: {app: postgres}
+  ports:
+    - port: 5432
+      targetPort: 5432
+---
+# Lets tools on your computer reach the database at localhost:30432 (tests, psql).
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres-external
+  labels: {app: postgres, tier: cloud}
+spec:
+  type: NodePort
+  selector: {app: postgres}
+  ports:
+    - port: 5432
+      targetPort: 5432
+      nodePort: 30432

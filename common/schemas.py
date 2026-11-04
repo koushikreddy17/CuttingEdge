@@ -16,6 +16,7 @@ def _load(name: str) -> Draft202012Validator:
 
 TELEMETRY = _load("telemetry.schema.json")
 EVENT = _load("event.schema.json")
+VERTIPORT_STATUS = _load("vertiport_status.schema.json")
 
 
 def errors(validator: Draft202012Validator, message: dict) -> list[str]:

@@ -1,0 +1,22 @@
+# Settings shared by every AeroQuanta service (read by common/config.py).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: aeroquanta-config
+data:
+  KAFKA_BOOTSTRAP: "kafka:9092"
+  TOPIC_TELEMETRY: "drone.telemetry"
+  TOPIC_EVENTS: "drone.events"
+  TOPIC_VERTIPORT: "vertiport.status"
+---
+# Development credentials only. Change them before running anywhere shared.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: postgres-credentials
+type: Opaque
+stringData:
+  POSTGRES_USER: "aeroquanta"
+  POSTGRES_PASSWORD: "aeroquanta"
+  POSTGRES_DB: "aeroquanta"
+  PG_DSN: "postgresql://aeroquanta:aeroquanta@postgres:5432/aeroquanta"

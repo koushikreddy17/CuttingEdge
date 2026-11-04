@@ -1,0 +1,57 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "aeroquanta/vertiport_status/v1",
+  "title": "VertiportStatus",
+  "description": "Periodic snapshot of one vertiport (pads, bookable time slots, local landing queue) published by a vertiport edge node to the vertiport.status topic.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "vertiport_id", "ts", "lat", "lon", "status",
+               "pads_total", "pads_available", "queue_length", "queue", "pads", "slots"],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "vertiport_id":   { "type": "string", "pattern": "^VP-[A-Z0-9-]+$" },
+    "ts":             { "type": "string", "format": "date-time", "description": "UTC time the snapshot was taken (ISO 8601)" },
+    "lat":            { "type": "number", "minimum": -90,  "maximum": 90 },
+    "lon":            { "type": "number", "minimum": -180, "maximum": 180 },
+    "status":         { "enum": ["OPEN", "DEGRADED", "CLOSED"], "description": "OPEN: all pads usable. DEGRADED: some pads blocked. CLOSED: no usable pad." },
+    "pads_total":     { "type": "integer", "minimum": 0 },
+    "pads_available": { "type": "integer", "minimum": 0, "description": "Pads in state FREE right now" },
+    "queue_length":   { "type": "integer", "minimum": 0 },
+    "queue": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "Drone ids waiting for a pad, first in line first"
+    },
+    "pads": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["pad_id", "state", "drone_id"],
+        "properties": {
+          "pad_id":   { "type": "string" },
+          "state":    { "enum": ["FREE", "RESERVED", "OCCUPIED", "BLOCKED"] },
+          "drone_id": { "type": ["string", "null"], "description": "Drone holding or inbound to this pad" }
+        }
+      }
+    },
+    "slots": {
+      "type": "array",
+      "description": "Fixed-length time windows per pad over the next few minutes. slot_id is stable, so the cloud can reserve a slot by id.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["slot_id", "pad_id", "start_ts", "end_ts", "state", "purpose", "reserved_by"],
+        "properties": {
+          "slot_id":     { "type": "string" },
+          "pad_id":      { "type": "string" },
+          "start_ts":    { "type": "string", "format": "date-time" },
+          "end_ts":      { "type": "string", "format": "date-time" },
+          "state":       { "enum": ["AVAILABLE", "RESERVED", "BLOCKED"] },
+          "purpose":     { "enum": ["LANDING", "TURNAROUND", "TAKEOFF", null] },
+          "reserved_by": { "type": ["string", "null"] }
+        }
+      }
+    }
+  }
+}

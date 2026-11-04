@@ -39,15 +39,16 @@ Edge nodes (drones, vertiports, weather and no-fly-zone services) stream state t
 ## Repository layout
 
 ```
-common/          shared config + schema validation helpers
-schemas/         JSON message schemas (telemetry, events)
-edge/            drone_node (fake drone publisher), vertiport_node, other_services
+common/          shared config, schema validation helpers, vertiport locations (vertiports.py)
+schemas/         JSON message schemas (telemetry, events, vertiport status)
+edge/            drone_node (fake drone publisher), vertiport_node (fake vertiports), other_services
+                 each service folder has its own Dockerfile
 cloud/           ingestion (Fleet State Manager), fleet_coordination, route_schedule
 optimization/    quantum/, classical/, QUBO formulations
 proto/           gRPC .proto definitions
 simulation/      traffic & scenario generator
-deploy/          docker-compose.yml (Kafka, topic setup, Postgres)
-tests/           unit tests + US1 end-to-end test
+deploy/          docker-compose.yml (local dev), k8s/ (Kubernetes manifests), build-images.sh, docker/ (image requirements)
+tests/           unit tests (incl. Dockerfile/manifest checks) + US1 / US2 end-to-end tests
 evaluation/      benchmark results and plots
 ```
 
@@ -61,7 +62,7 @@ python3 -m venv .venv
 source .venv/bin/activate
 pip install --upgrade pip
 pip install -r requirements.txt
-pytest                      # 5 unit tests, no Kafka/DB needed
+python -m pytest            # 26 unit tests, no Kafka/DB needed
 ```
 
 > Run every command from the **repo root**, with the venv activated (`source .venv/bin/activate`).
@@ -122,13 +123,135 @@ docker compose -f deploy/docker-compose.yml down       # keeps data
 docker compose -f deploy/docker-compose.yml down -v    # also wipes the database
 ```
 
+## Run the US2 pipeline (vertiport slot status)
+
+Needs the stack from US1 step 1 (Kafka + Postgres). **Restart the Fleet State Manager** if it was already running, so it subscribes to `vertiport.status` and creates the new tables.
+
+**1. Terminal 1 — Fleet State Manager** (same as US1)
+
+```
+python -m cloud.ingestion.fleet_state_manager
+```
+
+**2. Terminal 2 — 5 simulated vertiports**
+
+```
+python -m edge.vertiport_node.fake_vertiport
+```
+
+The 5 vertiports (locations and pad counts in `common/vertiports.py`, the same places the fake drones fly to) each simulate their pads, a local landing queue and a rolling 5-minute slot table (30 s windows), and publishes a snapshot every 2 s. Pad blockages are also published as `PAD_STATUS_CHANGED` / `LANDING_ZONE_BLOCKED` events on `drone.events`. Look at the data:
+
+```
+docker exec -it aeroquanta-postgres psql -U aeroquanta -c "SELECT vertiport_id, status, pads_available, pads_total, queue_length FROM vertiport_state ORDER BY vertiport_id;"
+docker exec -it aeroquanta-postgres psql -U aeroquanta -c "SELECT slot_id, start_ts, state, purpose, reserved_by FROM vertiport_slots WHERE vertiport_id='VP-CENTRAL' ORDER BY start_ts, pad_id LIMIT 12;"
+docker exec -it aeroquanta-postgres psql -U aeroquanta -c "SELECT vertiport_id, count(*) FILTER (WHERE state='AVAILABLE') AS open_slots FROM vertiport_slots WHERE start_ts > now() GROUP BY 1;"
+docker exec -it aeroquanta-postgres psql -U aeroquanta -c "SELECT ts, source_id, event_type, severity, details FROM events WHERE source_type='VERTIPORT' ORDER BY ts DESC LIMIT 10;"
+```
+
+**3. End-to-end test**
+
+Stop the fake vertiports (`Ctrl+C`), keep the Fleet State Manager running, then:
+
+```
+python -m tests.e2e_vertiport_test
+```
+
+It streams all 5 vertiports for 30 s and checks that every vertiport is tracked, no snapshot was lost, the slot table holds exactly `pads x 10` current slots per vertiport, `pads_available` matches the stored pad states, and p95 latency (snapshot timestamp → stored in Postgres) is under 500 ms. Results are saved to `evaluation/results/` for US9.
+
+## Run on Kubernetes (US3)
+
+Every service has its own Dockerfile and runs on Kubernetes, with Kafka and PostgreSQL alongside:
+
+| Workload | Kind | Tier | Image | Scale |
+|---|---|---|---|---|
+| `kafka` (+ `kafka-topics` Job) | Deployment | cloud | `apache/kafka:3.9.0` | 1 (single broker) |
+| `postgres` | Deployment + 1 Gi volume | cloud | `postgres:16` | 1 |
+| `fleet-state-manager` | Deployment | cloud | `aeroquanta/fleet-state-manager` (`cloud/ingestion/Dockerfile`) | **yes**, up to 6 useful |
+| `drone-sim` | StatefulSet | edge | `aeroquanta/drone-sim` (`edge/drone_node/Dockerfile`) | **yes**, 10 drones per replica |
+| `vertiport-sim` | Deployment | edge | `aeroquanta/vertiport-sim` (`edge/vertiport_node/Dockerfile`) | 1 (the 5 vertiports are fixed places) |
+
+Everything lives in the `aeroquanta` namespace.
+
+**1. Turn on Kubernetes (once).** Docker Desktop → Settings → **Kubernetes** → *Enable Kubernetes* → choose **kubeadm** → *Apply*. Wait for the green "Kubernetes running" light. Also give Docker at least **6 GB** of memory (Settings → Resources) if you can. Check:
+
+```bash
+kubectl config use-context docker-desktop
+kubectl get nodes          # one node, STATUS Ready
+```
+
+**2. Free memory and ports.** Stop the docker-compose stack if it is running: `docker compose -f deploy/docker-compose.yml down`
+
+**3. Build the images**
+
+```bash
+./deploy/build-images.sh   # builds aeroquanta/fleet-state-manager, drone-sim, vertiport-sim :0.3.0
+```
+
+With Docker Desktop (kubeadm) the cluster uses these local images directly; nothing is pushed anywhere.
+
+**4. Deploy everything**
+
+```bash
+kubectl apply -k deploy/k8s
+kubectl -n aeroquanta get pods -w     # Ctrl+C once all are Running and kafka-topics is Completed (~1-2 min)
+```
+
+A few restarts of `fleet-state-manager` while Kafka and Postgres start up are normal.
+
+**5. Check it works**
+
+```bash
+kubectl -n aeroquanta logs deploy/fleet-state-manager -f        # "stored ... telemetry ... drones tracked: 10, vertiports tracked: 5"
+kubectl -n aeroquanta exec deploy/postgres -- psql -U aeroquanta -c "SELECT count(*) AS active_drones FROM fleet_state WHERE updated_at > now() - interval '10 seconds';"
+```
+
+**6. Scale with `kubectl scale`**
+
+```bash
+# More drones: each replica adds 10 (drone-sim-1 -> drone-1001..1010, drone-sim-2 -> drone-2001..2010)
+kubectl -n aeroquanta scale statefulset drone-sim --replicas=3
+# rerun the active_drones query from step 5 after ~10 s -> 30
+
+# More Fleet State Manager replicas: Kafka splits the topic partitions between them
+kubectl -n aeroquanta scale deployment fleet-state-manager --replicas=3
+kubectl -n aeroquanta get pods -l app=fleet-state-manager
+kubectl -n aeroquanta logs -l app=fleet-state-manager --prefix --tail=100 | grep "assigned partitions"
+# each pod lists a different share, e.g. drone.events [0,1] drone.telemetry [0,1] vertiport.status [0,1]
+
+# Back down
+kubectl -n aeroquanta scale statefulset drone-sim --replicas=1
+kubectl -n aeroquanta scale deployment fleet-state-manager --replicas=1
+```
+
+Every topic has 6 partitions in the cluster, so a 7th Fleet State Manager replica would sit idle.
+
+**7. Run the end-to-end tests against the cluster** (from your Mac, through the NodePorts on localhost:30092 and localhost:30432)
+
+```bash
+export KAFKA_BOOTSTRAP=localhost:30092 PG_DSN=postgresql://aeroquanta:aeroquanta@localhost:30432/aeroquanta
+python -m tests.e2e_test                                   # test drones are drone-90001.., no clash with drone-sim
+kubectl -n aeroquanta scale deployment vertiport-sim --replicas=0   # the vertiport test publishes the same 5 vertiports
+python -m tests.e2e_vertiport_test
+kubectl -n aeroquanta scale deployment vertiport-sim --replicas=1
+unset KAFKA_BOOTSTRAP PG_DSN
+```
+
+**8. Update or remove**
+
+```bash
+./deploy/build-images.sh && kubectl -n aeroquanta rollout restart deployment/fleet-state-manager deployment/vertiport-sim statefulset/drone-sim   # after code changes
+kubectl delete -k deploy/k8s     # removes everything, including the database volume
+```
+
+Kafka keeps its data on an emptyDir, so a Kafka pod restart starts with empty topics (services recreate them automatically, with 6 partitions each). Durable state is in Postgres.
+
 ## Message schemas
 
 | Topic | Schema | Key | Producer |
 |---|---|---|---|
 | `drone.telemetry` | `schemas/telemetry.schema.json` | `drone_id` | drone edge node (every tick) |
 | `drone.events` | `schemas/event.schema.json` | `source_id` | any edge node (obstacles, low battery, emergencies, weather, no-fly zones) |
-| `vertiport.status` | *(US2)* | `vertiport_id` | vertiport edge node |
+| `vertiport.status` | `schemas/vertiport_status.schema.json` | `vertiport_id` | vertiport edge node (snapshot of pads, queue and next 5 min of slots, every 2 s) |
 
 Both the publisher and the Fleet State Manager validate every message. Invalid messages are logged and skipped. Duplicate events (same `event_id`) are ignored.
 
@@ -139,6 +262,9 @@ Both the publisher and the Fleet State Manager validate every message. Invalid m
 | `telemetry` | every telemetry message, plus `ingested_at` for latency measurement |
 | `fleet_state` | latest state per drone (older, out-of-order messages never overwrite newer state) |
 | `events` | every edge event, with event-specific `details` as JSONB |
+| `vertiport_status` | every vertiport snapshot (summary columns), plus `ingested_at` for latency |
+| `vertiport_state` | latest snapshot per vertiport: status, free pads, queue, pad states (JSONB) |
+| `vertiport_slots` | current bookable slots, one row per pad per 30 s window; stable `slot_id`, past windows removed |
 
 ## Configuration
 
@@ -152,8 +278,8 @@ Both the publisher and the Fleet State Manager validate every message. Invalid m
 
 - [x] **US0** – AAM research & planning
 - [x] **US1** – Live telemetry streaming (repo + compose, schemas, Kafka topics, drone publisher, Fleet State Manager, 10-drone E2E test)
-- [ ] **US2** – Vertiport slot status
-- [ ] **US3** – Containerized & scalable deployment
+- [x] **US2** – Vertiport slot status (vertiport edge node, pad/slot/queue model, `vertiport.status` schema, cloud ingestion into 3 tables, E2E test)
+- [x] **US3** – Containerized & scalable deployment (a Dockerfile per service, Kubernetes manifests, scalable Fleet State Manager and drone simulator)
 - [ ] **US4** – Classical route optimizer
 - [ ] **US5** – Quantum route optimizer
 - [ ] **US6** – Onboard obstacle detection
@@ -163,6 +289,10 @@ Both the publisher and the Fleet State Manager validate every message. Invalid m
 
 ## Troubleshooting
 
+- **`aeroquanta/...` pods in `ErrImagePull` / `ImagePullBackOff`** — the cluster can't see the images. Run `./deploy/build-images.sh`, and make sure Docker Desktop's Kubernetes uses **kubeadm** (Settings → Kubernetes): with kubeadm the cluster shares Docker's local images, with kind it does not.
+- **A pod is `Pending`** — `kubectl -n aeroquanta describe pod <name>`; "Insufficient memory" means Docker Desktop needs more memory (Settings → Resources).
+- **Kafka pod restarting** — `kubectl -n aeroquanta logs deploy/kafka --previous`. Give Docker more memory; the broker uses a 512 MB heap.
+- **`kubectl: command not found`** — it comes with Docker Desktop once Kubernetes is enabled; open a new terminal after enabling it.
 - **`ModuleNotFoundError: No module named 'common'`** — run from the repo root with `python -m ...`, not `python path/to/file.py`.
 - **Port 5432 already in use** — a local Postgres is running (e.g. Postgres.app or Homebrew). Stop it (`brew services stop postgresql`) or change the left side of `"5432:5432"` in the compose file and update `PG_DSN`.
 - **`kafka-init` exited with an error** — run `docker compose -f deploy/docker-compose.yml up -d` again; topic creation is safe to repeat. You can also create topics by hand:
