@@ -39,7 +39,7 @@ Edge nodes (drones, vertiports, weather and no-fly-zone services) stream state t
 ## Repository layout
 
 ```
-common/          shared config + schema validation helpers
+common/          shared config, schema validation helpers, vertiport locations (vertiports.py)
 schemas/         JSON message schemas (telemetry, events)
 edge/            drone_node (fake drone publisher), vertiport_node (fake vertiports), other_services
 cloud/           ingestion (Fleet State Manager), fleet_coordination, route_schedule
@@ -61,7 +61,7 @@ python3 -m venv .venv
 source .venv/bin/activate
 pip install --upgrade pip
 pip install -r requirements.txt
-pytest                      # 12 unit tests, no Kafka/DB needed
+pytest                      # 14 unit tests, no Kafka/DB needed
 ```
 
 > Run every command from the **repo root**, with the venv activated (`source .venv/bin/activate`).
@@ -138,7 +138,7 @@ python -m cloud.ingestion.fleet_state_manager
 python -m edge.vertiport_node.fake_vertiport
 ```
 
-Each vertiport simulates its pads, a local landing queue and a rolling 5-minute slot table (30 s windows), and publishes a snapshot every 2 s. Pad blockages are also published as `PAD_STATUS_CHANGED` / `LANDING_ZONE_BLOCKED` events on `drone.events`. Look at the data:
+The 5 vertiports (locations and pad counts in `common/vertiports.py`, the same places the fake drones fly to) each simulate their pads, a local landing queue and a rolling 5-minute slot table (30 s windows), and publishes a snapshot every 2 s. Pad blockages are also published as `PAD_STATUS_CHANGED` / `LANDING_ZONE_BLOCKED` events on `drone.events`. Look at the data:
 
 ```
 docker exec -it aeroquanta-postgres psql -U aeroquanta -c "SELECT vertiport_id, status, pads_available, pads_total, queue_length FROM vertiport_state ORDER BY vertiport_id;"
@@ -163,7 +163,7 @@ It streams all 5 vertiports for 30 s and checks that every vertiport is tracked,
 |---|---|---|---|
 | `drone.telemetry` | `schemas/telemetry.schema.json` | `drone_id` | drone edge node (every tick) |
 | `drone.events` | `schemas/event.schema.json` | `source_id` | any edge node (obstacles, low battery, emergencies, weather, no-fly zones) |
-| `vertiport.status` | *(US2)* | `vertiport_id` | vertiport edge node |
+| `vertiport.status` | `schemas/vertiport_status.schema.json` | `vertiport_id` | vertiport edge node (snapshot of pads, queue and next 5 min of slots, every 2 s) |
 
 Both the publisher and the Fleet State Manager validate every message. Invalid messages are logged and skipped. Duplicate events (same `event_id`) are ignored.
 
@@ -174,6 +174,9 @@ Both the publisher and the Fleet State Manager validate every message. Invalid m
 | `telemetry` | every telemetry message, plus `ingested_at` for latency measurement |
 | `fleet_state` | latest state per drone (older, out-of-order messages never overwrite newer state) |
 | `events` | every edge event, with event-specific `details` as JSONB |
+| `vertiport_status` | every vertiport snapshot (summary columns), plus `ingested_at` for latency |
+| `vertiport_state` | latest snapshot per vertiport: status, free pads, queue, pad states (JSONB) |
+| `vertiport_slots` | current bookable slots, one row per pad per 30 s window; stable `slot_id`, past windows removed |
 
 ## Configuration
 

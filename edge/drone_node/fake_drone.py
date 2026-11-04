@@ -22,11 +22,12 @@ from datetime import datetime, timezone
 from confluent_kafka import Producer
 
 from common import config, schemas
+from common.vertiports import SITES
 
 # Rough box around Denton, TX. Change to any city you like.
 LAT_RANGE = (33.18, 33.25)
 LON_RANGE = (-97.17, -97.08)
-VERTIPORTS = ["VP-NORTH", "VP-SOUTH", "VP-EAST", "VP-WEST", "VP-CENTRAL"]
+VERTIPORTS = list(SITES)  # drones fly between the real vertiport locations (US2)
 METERS_PER_DEG_LAT = 111_320
 
 
@@ -49,9 +50,10 @@ class FakeDrone:
         self._new_destination()
 
     def _new_destination(self):
-        self.dest = self.rng.choice(VERTIPORTS)
-        self.dest_lat = self.rng.uniform(*LAT_RANGE)
-        self.dest_lon = self.rng.uniform(*LON_RANGE)
+        # Next trip goes to a different vertiport than the one just reached.
+        options = [v for v in VERTIPORTS if v != getattr(self, "dest", None)]
+        self.dest = self.rng.choice(options)
+        self.dest_lat, self.dest_lon, _ = SITES[self.dest]
 
     def step(self, dt: float) -> list[dict]:
         """Advance the drone by dt seconds. Returns any events produced this tick."""

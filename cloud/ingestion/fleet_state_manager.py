@@ -1,4 +1,4 @@
-"""Fleet State Manager  —  [US1] Build Fleet State Manager (Kafka consumer -> PostgreSQL).
+"""Fleet State Manager  —  [US1] Kafka consumer -> PostgreSQL, extended in [US2] for vertiports.
 
 Consumes `drone.telemetry`, `drone.events` and `vertiport.status` from Kafka,
 validates each message against the JSON schemas, and writes to PostgreSQL:
@@ -175,7 +175,7 @@ def init_db(conn: psycopg.Connection):
 
 def handle_message(conn: psycopg.Connection, topic: str, raw: bytes) -> str:
     """Validate and store one Kafka message.
-    Returns 'telemetry', 'event', 'duplicate' or 'invalid'."""
+    Returns 'telemetry', 'event', 'vertiport', 'duplicate' or 'invalid'."""
     try:
         data = json.loads(raw)
     except (json.JSONDecodeError, TypeError):

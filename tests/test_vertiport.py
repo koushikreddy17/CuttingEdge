@@ -1,10 +1,11 @@
 """US2 unit tests that need no Kafka or database.  Run:  pytest"""
 
+import math
 import random
 from datetime import datetime, timedelta, timezone
 
 from common import schemas
-from edge.drone_node.fake_drone import VERTIPORTS
+from edge.drone_node.fake_drone import VERTIPORTS, FakeDrone
 from edge.vertiport_node import fake_vertiport as fv
 
 T0 = datetime(2026, 11, 3, 12, 0, 0, tzinfo=timezone.utc)
@@ -22,6 +23,33 @@ def run(ports, seconds=3600, step=2, on_tick=None):
 
 def test_vertiport_names_match_fake_drone_destinations():
     assert set(fv.SITES) == set(VERTIPORTS)
+
+
+def test_drones_fly_to_the_real_vertiport_location():
+    drone = FakeDrone("drone-001", random.Random(8))
+    drone.rng.random = lambda: 1.0  # no random obstacle/emergency events mid-flight
+    first = drone.dest
+    lat, lon, _ = fv.SITES[first]
+    assert (drone.dest_lat, drone.dest_lon) == (lat, lon)
+    for _ in range(3000):  # 3000 s at 8-15 m/s covers any trip inside the Denton box
+        drone.step(1.0)
+        if drone.dest != first:
+            break
+    assert drone.dest != first, "drone never reached its vertiport"
+    # it switched destination because it arrived: it is now within 50 m of the old vertiport
+    d_m = math.hypot(drone.lat - lat, (drone.lon - lon) * math.cos(math.radians(lat))) * 111_320
+    assert d_m < 60
+    assert (drone.dest_lat, drone.dest_lon) == fv.SITES[drone.dest][:2]
+
+
+def test_vertiport_events_carry_the_simulation_time():
+    vp = fv.Vertiport("VP-TEST", 33.2, -97.1, 1, random.Random(9), ["drone-001"],
+                      arrival_rate=0.0, block_rate=0.0)
+    vp.step(T0)
+    vp.pads[0].blocked_until = T0 + timedelta(seconds=30)
+    t = T0 + timedelta(seconds=5)
+    events = vp.step(t)
+    assert events and all(e["ts"] == t.isoformat() for e in events)
 
 
 def test_status_and_events_match_schema():

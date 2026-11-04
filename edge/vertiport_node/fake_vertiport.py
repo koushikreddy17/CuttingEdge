@@ -35,18 +35,10 @@ from datetime import datetime, timedelta, timezone
 from confluent_kafka import Producer
 
 from common import config, schemas
+from common.vertiports import SITES  # id -> (lat, lon, pads); shared with the drone simulator
 
 SLOT_SECONDS = 30      # length of one bookable window
 HORIZON_SLOTS = 10     # windows published per pad (10 x 30 s = 5 minutes ahead)
-
-# id -> (lat, lon, number of pads). Inside the Denton, TX box used by the fake drones.
-SITES = {
-    "VP-NORTH":   (33.240, -97.125, 4),
-    "VP-SOUTH":   (33.190, -97.125, 4),
-    "VP-EAST":    (33.215, -97.090, 3),
-    "VP-WEST":    (33.215, -97.160, 3),
-    "VP-CENTRAL": (33.215, -97.125, 6),
-}
 
 
 def utcnow() -> datetime:
@@ -109,7 +101,7 @@ class Vertiport:
                 self.departures += 1
             if pad.blocked_until and now >= pad.blocked_until:
                 pad.blocked_until = None
-                events.append(self._event("PAD_STATUS_CHANGED", "INFO", {
+                events.append(self._event(now, "PAD_STATUS_CHANGED", "INFO", {
                     "pad_id": pad.pad_id, "old_state": "BLOCKED", "new_state": "FREE",
                     "reason": "cleared"}))
 
@@ -119,7 +111,7 @@ class Vertiport:
             if free:
                 pad = self.rng.choice(free)
                 pad.blocked_until = now + timedelta(seconds=self.rng.uniform(20, 60))
-                events.append(self._event("PAD_STATUS_CHANGED", "WARNING", {
+                events.append(self._event(now, "PAD_STATUS_CHANGED", "WARNING", {
                     "pad_id": pad.pad_id, "old_state": "FREE", "new_state": "BLOCKED",
                     "reason": self.rng.choice(["debris", "maintenance", "vehicle_fault"])}))
 
@@ -146,7 +138,7 @@ class Vertiport:
         usable = sum(1 for p in self.pads if p.state(now) != "BLOCKED")
         if usable == 0 and not self._closed_reported:
             self._closed_reported = True
-            events.append(self._event("LANDING_ZONE_BLOCKED", "CRITICAL", {
+            events.append(self._event(now, "LANDING_ZONE_BLOCKED", "CRITICAL", {
                 "pads_total": len(self.pads), "queue_length": len(self.queue)}))
         elif usable > 0 and self._closed_reported:
             self._closed_reported = False
@@ -209,13 +201,15 @@ class Vertiport:
             "slots": self.slots(now),
         }
 
-    def _event(self, event_type: str, severity: str, details: dict) -> dict:
+    def _event(self, now: datetime, event_type: str, severity: str, details: dict) -> dict:
+        # Stamped with the simulation time, like the status snapshots, so runs on a
+        # fake clock (unit tests, replays) keep events and snapshots in step.
         return {
             "schema_version": 1,
             "event_id": str(uuid.uuid4()),
             "source_id": self.id,
             "source_type": "VERTIPORT",
-            "ts": iso(utcnow()),
+            "ts": iso(now),
             "event_type": event_type,
             "severity": severity,
             "lat": self.lat,
