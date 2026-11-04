@@ -1,0 +1,27 @@
+{
+  "passed": true,
+  "checks": {
+    "all_vertiports_tracked": true,
+    "no_message_loss": true,
+    "slot_table_complete": true,
+    "pad_counts_consistent": true,
+    "latency_ok": true
+  },
+  "vertiports": 5,
+  "vertiports_tracked": 5,
+  "missing_vertiports": [],
+  "slot_count_mismatches": {},
+  "snapshots_sent": 75,
+  "snapshots_received": 75,
+  "latency_ms": {
+    "p50": 41.1,
+    "p95": 99.8,
+    "max": 132.0
+  },
+  "run": {
+    "started_at": "2026-11-04T19:40:34.704437+00:00",
+    "duration_s": 30,
+    "interval_s": 2.0,
+    "seed": 7
+  }
+}
