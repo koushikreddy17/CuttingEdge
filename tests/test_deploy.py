@@ -18,6 +18,7 @@ SERVICES = {
     "cloud.ingestion.fleet_state_manager": ("cloud/ingestion/Dockerfile", "aeroquanta/fleet-state-manager"),
     "edge.drone_node.fake_drone": ("edge/drone_node/Dockerfile", "aeroquanta/drone-sim"),
     "edge.vertiport_node.fake_vertiport": ("edge/vertiport_node/Dockerfile", "aeroquanta/vertiport-sim"),
+    "ui.server": ("ui/Dockerfile", "aeroquanta/control-center"),
 }
 
 

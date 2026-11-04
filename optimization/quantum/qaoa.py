@@ -60,6 +60,20 @@ def qaoa_circuit(model: QuboModel, reps: int) -> tuple[QuantumCircuit, Parameter
     return qc, gamma, beta
 
 
+def top_samples(model: QuboModel, bits: np.ndarray, energy: np.ndarray, freq: np.ndarray,
+                most_frequent: int = 25, lowest_energy: int = 15):
+    """Bitstrings of the final sample for the UI histogram: the most frequently measured ones
+    plus the lowest-energy ones (the good answers can be rare), with energy and validity."""
+    picks = list(dict.fromkeys([*np.argsort(-freq)[:most_frequent], *np.argsort(energy)[:lowest_energy]]))
+    out = []
+    for i in sorted(picks, key=lambda k: energy[k]):
+        chosen, _ = model.decode(bits[i])
+        out.append({"bits": "".join(str(int(b)) for b in bits[i]), "count": int(freq[i]),
+                    "energy": round(float(energy[i]), 5), "valid": chosen is not None,
+                    "cost": round(sum(o.cost for o in chosen.values()), 1) if chosen else None})
+    return out
+
+
 def solve_qaoa(problem: Problem, k: int = 3, reps: int = 2, shots: int = 2048, maxiter: int = 60,
                cvar_alpha: float = 0.2, max_qubits: int = 20, deadline: float | None = None,
                seed: int | None = 7) -> Solution:
@@ -77,8 +91,9 @@ def solve_qaoa(problem: Problem, k: int = 3, reps: int = 2, shots: int = 2048, m
     tqc = transpile(qc, sim, optimization_level=1, seed_transpiler=seed)
     best = {"cost": np.inf, "assignment": None, "energy": None}
     stats = {"evaluations": 0, "samples": 0, "valid_samples": 0}
+    trace: list[float] = []          # CVaR after each evaluation (convergence, shown in the UI)
 
-    def sample(params: np.ndarray, n_shots: int):
+    def sample(params: np.ndarray, n_shots: int, keep_bits: bool = False):
         if deadline is not None and time.monotonic() > deadline:
             raise QuantumTimeout(f"QAOA passed its time limit after {stats['evaluations']} evaluations")
         bound = tqc.assign_parameters(dict(zip([*gamma, *beta], params)))
@@ -96,7 +111,7 @@ def solve_qaoa(problem: Problem, k: int = 3, reps: int = 2, shots: int = 2048, m
             cost = sum(o.cost for o in chosen.values())
             if cost < best["cost"]:
                 best.update(cost=cost, assignment=chosen, energy=float(e))
-        return energy, freq
+        return (energy, freq, bits) if keep_bits else (energy, freq)
 
     def cvar(params: np.ndarray) -> float:
         stats["evaluations"] += 1
@@ -105,13 +120,15 @@ def solve_qaoa(problem: Problem, k: int = 3, reps: int = 2, shots: int = 2048, m
         e, f = energy[order], freq[order]
         cut = cvar_alpha * f.sum()
         take = np.minimum(f, np.maximum(0.0, cut - (np.cumsum(f) - f)))
-        return float((e * take).sum() / take.sum())
+        value = float((e * take).sum() / take.sum())
+        trace.append(value)
+        return value
 
     # linear ramp start: small gamma growing, beta shrinking (a common, robust QAOA initialisation)
     t = (np.arange(reps) + 0.5) / reps
     x0 = np.concatenate([0.8 * t, 0.8 * (1 - t)])
     result = minimize(cvar, x0, method="COBYLA", options={"maxiter": maxiter, "rhobeg": 0.4})
-    final_energy, final_freq = sample(result.x, shots * 4)   # final, larger sample at the tuned angles
+    final_energy, final_freq, final_bits = sample(result.x, shots * 4, keep_bits=True)   # final, larger sample
 
     if best["assignment"] is None:
         raise QuantumSolveError(f"QAOA sampled no valid assignment in {stats['samples']} shots "
@@ -125,6 +142,9 @@ def solve_qaoa(problem: Problem, k: int = 3, reps: int = 2, shots: int = 2048, m
         "final_best_energy_probability": round(
             float(final_freq[np.isclose(final_energy, best["energy"])].sum() / final_freq.sum()), 4),
         "optimizer_converged": bool(result.success),
+        "cvar_trace": [round(v, 5) for v in trace],
+        "top_samples": top_samples(model, final_bits, final_energy, final_freq),
+        "optimal_params": [round(float(v), 4) for v in result.x],
     })
     problems = validate(problem, solution)
     if problems:

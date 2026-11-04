@@ -219,7 +219,9 @@ class Solution:
             alt = problem.config.layers_m[o.layer]
             routes.append({
                 "drone_id": d_id, "vertiport_id": vp.id, "pad_id": o.slot.pad_id, "slot_id": o.slot.slot_id,
-                "altitude_m": alt, "depart_at": when(o.depart_s), "arrive_at": when(o.arrive_s),
+                "altitude_m": alt, "layer": o.layer, "depart_at": when(o.depart_s), "arrive_at": when(o.arrive_s),
+                "depart_s": round(o.depart_s, 1), "arrive_s": round(o.arrive_s, 1),
+                "window_start_s": round(o.slot.start_s, 1), "window_end_s": round(o.slot.end_s, 1),
                 "wait_s": round(o.depart_s, 1), "distance_m": round(o.distance_m),
                 "battery_at_arrival_pct": round(o.battery_at_arrival, 1), "cost": round(o.cost, 1),
                 "waypoints": [{"lat": d.lat, "lon": d.lon, "alt_m": alt}, {"lat": vp.lat, "lon": vp.lon, "alt_m": alt}],
@@ -227,6 +229,13 @@ class Solution:
         return {"solver": self.solver, "total_cost": round(self.total_cost, 1), "runtime_s": round(self.runtime_s, 3),
                 "assigned": len(self.assignments), "unassigned": self.unassigned, "details": self.details,
                 "routes": routes}
+
+
+def closest_approach(solution: Solution) -> float | None:
+    """Smallest distance between any two planned drones on the same layer (None if no such pair)."""
+    chosen = list(solution.assignments.values())
+    gaps = [min_separation(a, b) for i, a in enumerate(chosen) for b in chosen[i + 1:] if a.layer == b.layer]
+    return min(gaps) if gaps else None
 
 
 def validate(problem: Problem, solution: Solution) -> list[str]:

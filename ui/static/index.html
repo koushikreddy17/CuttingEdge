@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AeroQuanta Control Center</title>
+  <link rel="stylesheet" href="/static/vendor/leaflet/leaflet.css">
+  <link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<header class="masthead">
+  <div class="mast-row">
+    <div class="brand">
+      <span class="logo">AQ</span>
+      <div class="brand-name">AeroQuanta Control Center</div>
+    </div>
+    <div class="pills">
+      <span class="pill" id="pillDb"><i class="dot"></i><span>Database</span></span>
+      <span class="pill"><b id="pillDrones">0</b> drones</span>
+      <span class="pill"><b id="pillVps">0</b> vertiports</span>
+      <span class="pill"><b id="pillRate">0</b> msg/s</span>
+      <span class="pill">p95 <b id="pillLat">–</b></span>
+      <span class="pill clock" id="pillClock">--:--:--</span>
+    </div>
+  </div>
+  <nav class="tabs">
+    <button class="tab-btn active" data-tab="live">Live operations</button>
+    <button class="tab-btn" data-tab="lab">Optimizer lab</button>
+  </nav>
+</header>
+
+<main>
+  <!-- ======================= LIVE ======================= -->
+  <section id="tab-live" class="tab-panel active">
+    <div class="live-grid">
+      <div class="card map-card">
+        <div class="card-head">
+          <h2>Airspace · Denton, TX</h2>
+          <div class="toggles">
+            <label><input type="checkbox" id="tTrails" checked> Trails</label>
+            <label><input type="checkbox" id="tRoutes" checked> Planned routes</label>
+            <label><input type="checkbox" id="tRings"> 150 m separation</label>
+            <label><input type="checkbox" id="tLabels" checked> Labels</label>
+          </div>
+        </div>
+        <div id="liveMap" class="map"></div>
+        <div class="legend" id="liveLegend"></div>
+        <div class="map-empty" id="liveEmpty">Waiting for data… start the pipeline (drones, vertiports, Fleet State Manager).</div>
+      </div>
+
+      <aside class="side">
+        <div class="card">
+          <div class="card-head"><h2>Plan routes &amp; slots</h2></div>
+          <div class="form-row">
+            <label>Solver
+              <select id="planSolver">
+                <option value="hybrid">Hybrid (QAOA, classical fallback)</option>
+                <option value="compare">Compare quantum vs classical</option>
+                <option value="qaoa">QAOA only</option>
+                <option value="genetic">Genetic only</option>
+                <option value="greedy">Greedy only</option>
+              </select>
+            </label>
+            <label>Drones <input type="number" id="planMax" value="5" min="1" max="200"></label>
+            <button class="btn primary" id="planBtn">Plan now</button>
+          </div>
+          <div class="hint">QAOA handles up to 6 drones (18 qubits). Larger fleets show the automatic fallback.</div>
+          <div id="planStatus" class="status"></div>
+          <div id="planResult"></div>
+        </div>
+        <div class="card events-card">
+          <div class="card-head"><h2>Events</h2><span class="muted" id="evCount"></span></div>
+          <ul id="events" class="events"></ul>
+        </div>
+      </aside>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <h2>Vertiport slot board · next 10 minutes</h2>
+        <div class="slot-legend">
+          <span><i class="sw free"></i>Available</span><span><i class="sw res"></i>Reserved</span>
+          <span><i class="sw blk"></i>Blocked</span><span><i class="sw unk"></i>Not yet published</span>
+          <span><i class="sw plan"></i>Planned by optimizer</span>
+        </div>
+      </div>
+      <div id="slotBoard" class="slot-board"></div>
+    </div>
+
+    <div class="metrics-grid">
+      <div class="card"><div class="card-head"><h2>Message rate</h2><span class="muted">per second</span></div><div class="chart-box"><canvas id="chRate"></canvas></div></div>
+      <div class="card"><div class="card-head"><h2>Edge → cloud latency</h2><span class="muted">drone timestamp → stored, ms</span></div><div class="chart-box"><canvas id="chLat"></canvas></div></div>
+    </div>
+  </section>
+
+  <!-- ======================= LAB ======================= -->
+  <section id="tab-lab" class="tab-panel">
+    <div class="card">
+      <div class="form-row lab-form">
+        <label>Drones <input type="number" id="labN" value="4" min="1" max="60"></label>
+        <label>Pads taken (%) <input type="number" id="labBusy" value="70" min="0" max="95"></label>
+        <label>Seed <input type="number" id="labSeed" value="1"></label>
+        <label class="check"><input type="checkbox" id="labCluster" checked> Clustered (drones start close, routes cross)</label>
+        <button class="btn primary" id="labBtn">Run all solvers</button>
+        <span id="labStatus" class="status inline"></span>
+      </div>
+      <div class="hint">Same scenario for every solver: greedy, genetic, QAOA on Qiskit Aer, and the exact QUBO optimum by brute force (up to 18 qubits).</div>
+    </div>
+
+    <div class="lab-grid">
+      <div class="card map-card">
+        <div class="card-head">
+          <h2>Route replay</h2>
+          <div class="seg" id="labSolverSeg"></div>
+        </div>
+        <div id="labMap" class="map"></div>
+        <div class="player">
+          <button class="btn" id="playBtn">▶ Play</button>
+          <input type="range" id="tSlider" min="0" max="300" value="0" step="0.5">
+          <span id="tLabel" class="mono">t = 0 s</span>
+          <select id="speed"><option value="5">5×</option><option value="10" selected>10×</option><option value="25">25×</option></select>
+          <span id="sepLabel" class="sep-ok"></span>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-head"><h2>Quantum vs classical</h2></div>
+        <div id="labTable"></div>
+        <div class="hint">Circles on the map are 75 m around each drone: two circles on the same altitude layer touching means a separation conflict.</div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-head"><h2>Schedule</h2><span class="muted" id="ganttTitle"></span></div>
+      <div id="gantt" class="gantt"></div>
+    </div>
+
+    <div class="card">
+      <div class="card-head"><h2>Inside QAOA</h2><span class="muted" id="qaoaTitle"></span></div>
+      <div id="qaoaStats" class="chips"></div>
+      <div class="metrics-grid">
+        <div><div class="sub">Optimizer convergence (CVaR of sampled energies)</div><div class="chart-box"><canvas id="chConv"></canvas></div></div>
+        <div><div class="sub">Measured answers · lowest energy left · <span class="k opt">exact optimum</span> <span class="k val">valid plan</span> <span class="k inv">breaks a constraint</span></div><div class="chart-box"><canvas id="chHist"></canvas></div></div>
+      </div>
+    </div>
+  </section>
+</main>
+
+
+<script src="/static/vendor/leaflet/leaflet.js"></script>
+<script src="/static/vendor/chartjs/chart.umd.js"></script>
+<script src="/static/app.js"></script>
+</body>
+</html>

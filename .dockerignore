@@ -10,3 +10,4 @@ evaluation/
 tests/
 deploy/k8s/
 *.md
+!ui/static/**

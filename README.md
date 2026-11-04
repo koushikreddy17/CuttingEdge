@@ -48,7 +48,8 @@ optimization/    route + slot optimizer: problem model, classical/ (greedy, gene
 proto/           gRPC .proto definitions
 simulation/      traffic & scenario generator
 deploy/          docker-compose.yml (local dev), k8s/ (Kubernetes manifests), build-images.sh, docker/ (image requirements)
-tests/           unit tests (incl. Dockerfile/manifest checks) + US1 / US2 end-to-end tests
+ui/              Control Center: operator web UI (live map, slot board, quantum vs classical, optimizer lab)
+tests/           unit tests (incl. Dockerfile/manifest/UI API checks) + US1 / US2 end-to-end tests
 evaluation/      benchmark results and plots
 ```
 
@@ -62,7 +63,7 @@ python3 -m venv .venv
 source .venv/bin/activate
 pip install --upgrade pip
 pip install -r requirements.txt
-python -m pytest            # 52 unit tests, no Kafka/DB needed (~15 s; includes small QAOA runs)
+python -m pytest            # 63 unit tests, no Kafka/DB needed (~20 s; includes small QAOA runs)
 ```
 
 > Run every command from the **repo root**, with the venv activated (`source .venv/bin/activate`).
@@ -169,6 +170,7 @@ Every service has its own Dockerfile and runs on Kubernetes, with Kafka and Post
 | `fleet-state-manager` | Deployment | cloud | `aeroquanta/fleet-state-manager` (`cloud/ingestion/Dockerfile`) | **yes**, up to 6 useful |
 | `drone-sim` | StatefulSet | edge | `aeroquanta/drone-sim` (`edge/drone_node/Dockerfile`) | **yes**, 10 drones per replica |
 | `vertiport-sim` | Deployment | edge | `aeroquanta/vertiport-sim` (`edge/vertiport_node/Dockerfile`) | 1 (the 5 vertiports are fixed places) |
+| `control-center` | Deployment + NodePort 30080 | cloud | `aeroquanta/control-center` (`ui/Dockerfile`) | 1 |
 
 Everything lives in the `aeroquanta` namespace.
 
@@ -277,6 +279,34 @@ python -m optimization.benchmark                            # greedy vs genetic 
 
 **Limits.** QAOA sees only 3 options per drone (so the genetic algorithm, which searches all options, can find cheaper plans) and slows quickly past 18 qubits. Drones are assumed to start at least 150 m apart or already vertically separated; more than 3 drones within 150 m of each other can't all be planned on 3 layers and are reported unassigned with the reason.
 
+## Control Center UI
+
+A web page for watching and demoing the whole system. Two tabs:
+
+**Live operations** — reads the live PostgreSQL tables every second.
+- Map of Denton: every drone (colour = status, click for battery/altitude/destination), trails, optional 150 m separation rings, and the 5 vertiports with free pads and queue length (colour = open / degraded / closed).
+- **Plan now**: runs the optimizer on the live fleet. *Hybrid* shows which solver produced the plan and, if the classical side took over, why. *Compare quantum vs classical* runs greedy, genetic and QAOA on the same fleet; pick which plan to draw. Routes are coloured by altitude layer, dashed when the drone holds first.
+- Slot board: every pad's 30 s windows for the next 10 minutes (available / reserved / blocked / not yet published), with the optimizer's landings outlined.
+- Event feed (obstacles, pad blockages, emergencies, low battery) and live charts of message rate and edge→cloud latency.
+
+**Optimizer lab** — synthetic scenarios, no pipeline needed.
+- Runs greedy, genetic, QAOA (Qiskit Aer) and the exact QUBO optimum on the same fleet; comparison table.
+- Route replay: play the chosen plan over time; each drone carries a 75 m circle, so two touching circles on one layer would be a separation conflict (turns red).
+- Schedule (Gantt): holding, flight (colour = altitude) and landing window per drone.
+- Inside QAOA: qubits, circuit depth, two-qubit gates, evaluations, the convergence of the CVaR objective, and a histogram of measured answers (gold = exact optimum, green = valid plan, grey = breaks a constraint).
+
+**Run it locally** (with the docker-compose stack and pipeline running, or with no data at all for the lab):
+
+```bash
+python -m ui.server             # open http://localhost:8000
+```
+
+To point it at the Kubernetes database instead: `PG_DSN=postgresql://aeroquanta:aeroquanta@localhost:30432/aeroquanta python -m ui.server`.
+
+**Run it in Kubernetes**: `./deploy/build-images.sh && kubectl apply -k deploy/k8s`, then open **http://localhost:30080**.
+
+The map background comes from CARTO/OpenStreetMap and needs internet; everything else (Leaflet, Chart.js) is bundled, so the page works offline apart from the base map.
+
 ## Message schemas
 
 | Topic | Schema | Key | Producer |
@@ -314,6 +344,7 @@ Both the publisher and the Fleet State Manager validate every message. Invalid m
 - [x] **US3** – Containerized & scalable deployment (a Dockerfile per service, Kubernetes manifests, scalable Fleet State Manager and drone simulator)
 - [x] **US4** – Classical route optimizer (greedy + genetic, conflict-free, automatic fallback)
 - [x] **US5** – Quantum route optimizer (QUBO, QAOA on Qiskit Aer)
+- [x] **Control Center UI** – live map, slot board, quantum vs classical, optimizer lab
 - [ ] **US6** – Onboard obstacle detection
 - [ ] **US7** – Low-latency route delivery (gRPC)
 - [ ] **US8** – Dynamic re-routing & priority

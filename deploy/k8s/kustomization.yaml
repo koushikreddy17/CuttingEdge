@@ -13,3 +13,4 @@ resources:
   - kafka.yaml
   - fleet-state-manager.yaml
   - simulators.yaml
+  - control-center.yaml

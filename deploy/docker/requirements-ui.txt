@@ -1,0 +1,8 @@
+# Runtime packages for the Control Center image (UI + optimizer for "Plan now" and the lab).
+fastapi>=0.110
+uvicorn>=0.29
+psycopg[binary]>=3.1
+numpy>=1.26
+scipy>=1.11
+qiskit>=1.2
+qiskit-aer>=0.15

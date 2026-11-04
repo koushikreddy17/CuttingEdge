@@ -14,6 +14,7 @@ build() {                         # build <image name> <Dockerfile>
 build fleet-state-manager cloud/ingestion/Dockerfile
 build drone-sim           edge/drone_node/Dockerfile
 build vertiport-sim       edge/vertiport_node/Dockerfile
+build control-center      ui/Dockerfile
 
 echo
 docker image ls "aeroquanta/*"
