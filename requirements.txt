@@ -7,13 +7,11 @@ numpy>=1.26
 pytest>=8.0
 pyyaml>=6.0                # US3 deployment tests read the Kubernetes manifests
 
-# Milestone 2: optimization (uncomment when you get there)
-# networkx>=3.2
-# ortools>=9.8
-# qiskit>=1.0
-# qiskit-aer>=0.14
-# qiskit-optimization>=0.6
-# dwave-ocean-sdk>=6.0
+# US4 / US5: route optimization (classical + quantum)
+qiskit>=1.2
+qiskit-aer>=0.15
+scipy>=1.11
+# dwave-ocean-sdk>=6.0      # optional later: send the same QUBO to simulated/real annealing
 
 # Later: gRPC, AI/CV
 # grpcio>=1.60

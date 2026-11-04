@@ -44,7 +44,7 @@ schemas/         JSON message schemas (telemetry, events, vertiport status)
 edge/            drone_node (fake drone publisher), vertiport_node (fake vertiports), other_services
                  each service folder has its own Dockerfile
 cloud/           ingestion (Fleet State Manager), fleet_coordination, route_schedule
-optimization/    quantum/, classical/, QUBO formulations
+optimization/    route + slot optimizer: problem model, classical/ (greedy, genetic), quantum/ (QUBO, QAOA), hybrid fallback
 proto/           gRPC .proto definitions
 simulation/      traffic & scenario generator
 deploy/          docker-compose.yml (local dev), k8s/ (Kubernetes manifests), build-images.sh, docker/ (image requirements)
@@ -62,7 +62,7 @@ python3 -m venv .venv
 source .venv/bin/activate
 pip install --upgrade pip
 pip install -r requirements.txt
-python -m pytest            # 26 unit tests, no Kafka/DB needed
+python -m pytest            # 52 unit tests, no Kafka/DB needed (~15 s; includes small QAOA runs)
 ```
 
 > Run every command from the **repo root**, with the venv activated (`source .venv/bin/activate`).
@@ -245,6 +245,38 @@ kubectl delete -k deploy/k8s     # removes everything, including the database vo
 
 Kafka keeps its data on an emptyDir, so a Kafka pod restart starts with empty topics (services recreate them automatically, with 6 partitions each). Durable state is in Postgres.
 
+## Route and slot optimizer (US4, US5)
+
+Gives each drone a landing slot (vertiport, pad, 30 s window) and a route to it, with no two drones in the same slot and no two routes closer than 150 m on the same altitude layer.
+
+**The model** (`optimization/problem.py`). Each candidate *option* is a drone + slot + altitude layer (60 / 90 / 120 m). A drone flies straight to the vertiport; if it would arrive before its window it holds first. An option is feasible if the drone reaches the window in time and lands with at least 10 % battery (5 % per km). Cost = priority × arrival time, + 120 s for landing somewhere other than the drone's preferred vertiport, + 5 s per higher layer. Emergency drones have priority 5 and low-battery drones 3. Two options conflict if they share a slot, or are on the same layer and the drones come within 150 m while both airborne (exact closest-approach calculation). `validate()` re-checks any plan from scratch.
+
+| Solver | File | How it works | Use |
+|---|---|---|---|
+| Greedy | `classical/greedy.py` | Most urgent drone first, cheapest option that conflicts with nobody already planned | Milliseconds, any fleet size |
+| Genetic | `classical/genetic.py` | Population evolved from the greedy plan; every candidate is repaired to be conflict-free | Default classical solver and the fallback; never worse than greedy |
+| QAOA | `quantum/qubo.py`, `quantum/qaoa.py` | QUBO with one variable per option (3 per drone), solved by QAOA (p = 2) on Qiskit Aer, angles tuned by COBYLA on CVaR | Fleets up to 6 drones (18 qubits) |
+| Hybrid | `hybrid.py` | QAOA first; genetic if QAOA is too large, fails, finds no valid plan, fails validation, or passes its time limit (30 s) | What the system calls |
+
+**The QUBO.** x[d,o] = 1 if drone d takes option o. Energy = route cost + A·Σ_d(1 − Σ_o x[d,o])² + B·Σ_conflicts x·x'. Costs are scaled so a whole plan costs at most 1 and A = B = 1.5, which guarantees every invalid assignment has higher energy than every valid one; brute force confirms the QUBO minimum is the cheapest valid plan.
+
+**Try it**
+
+```bash
+python -m optimization.run --drones 4 --clustered          # hybrid: QAOA on 12 qubits
+python -m optimization.run --drones 40                      # too big for QAOA -> genetic, reason printed
+python -m optimization.run --drones 6 --clustered --timeout 0.5   # QAOA times out -> genetic
+python -m optimization.run --drones 4 --solver greedy       # or genetic / qaoa
+python -m optimization.run --source db --max-drones 5       # live fleet from PostgreSQL (pipeline running)
+python -m optimization.benchmark                            # greedy vs genetic vs QAOA vs exact optimum, CSV for US9
+```
+
+`--source db` reads `fleet_state` (drones updated in the last 30 s), `vertiport_state` and `vertiport_slots`. Published slots cover 5 minutes; later windows are assumed free for pads not currently blocked. Against the Kubernetes cluster, set `PG_DSN=postgresql://aeroquanta:aeroquanta@localhost:30432/aeroquanta` first. Every plan is saved as JSON in `evaluation/results/`.
+
+**Benchmark (clustered fleets, 3 trials each, dev workspace):** QAOA matched the exact QUBO optimum in 15/15 runs for 2–6 drones, taking 0.3–5.2 s against ≤ 0.01 s for greedy. The genetic algorithm matched or beat greedy everywhere (by up to 8.6 % at 25 drones) and finished within its 2 s budget at 50 drones.
+
+**Limits.** QAOA sees only 3 options per drone (so the genetic algorithm, which searches all options, can find cheaper plans) and slows quickly past 18 qubits. Drones are assumed to start at least 150 m apart or already vertically separated; more than 3 drones within 150 m of each other can't all be planned on 3 layers and are reported unassigned with the reason.
+
 ## Message schemas
 
 | Topic | Schema | Key | Producer |
@@ -280,8 +312,8 @@ Both the publisher and the Fleet State Manager validate every message. Invalid m
 - [x] **US1** – Live telemetry streaming (repo + compose, schemas, Kafka topics, drone publisher, Fleet State Manager, 10-drone E2E test)
 - [x] **US2** – Vertiport slot status (vertiport edge node, pad/slot/queue model, `vertiport.status` schema, cloud ingestion into 3 tables, E2E test)
 - [x] **US3** – Containerized & scalable deployment (a Dockerfile per service, Kubernetes manifests, scalable Fleet State Manager and drone simulator)
-- [ ] **US4** – Classical route optimizer
-- [ ] **US5** – Quantum route optimizer
+- [x] **US4** – Classical route optimizer (greedy + genetic, conflict-free, automatic fallback)
+- [x] **US5** – Quantum route optimizer (QUBO, QAOA on Qiskit Aer)
 - [ ] **US6** – Onboard obstacle detection
 - [ ] **US7** – Low-latency route delivery (gRPC)
 - [ ] **US8** – Dynamic re-routing & priority

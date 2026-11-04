@@ -49,7 +49,19 @@ class FakeDrone:
         self.heading = 0.0
         self.status = "EN_ROUTE"
         self.low_battery_reported = False
+        self.cruise_speed = self.speed_mps
+        self.ground_until = 0.0          # sim seconds; LANDED until then
+        self.hold_until = 0.0            # sim seconds; EMERGENCY drones hold until then
+        self.clock = 0.0
         self._new_destination()
+
+    # Lifecycle [US4 fix]: fly -> land at the destination (LANDED, recharge, turnaround)
+    # -> take off for another vertiport. Below LOW_BATTERY_PCT a drone diverts to the
+    # nearest vertiport; an EMERGENCY drone holds, then lands at the nearest vertiport.
+    # Without this, drones drained to 0 % and froze in EMERGENCY after a long run.
+    LOW_BATTERY_PCT = 20.0
+    CHARGE_PCT_PER_S = 1.5
+    EMERGENCY_RATE_PER_S = 0.0002
 
     def _new_destination(self):
         # Next trip goes to a different vertiport than the one just reached.
@@ -57,36 +69,57 @@ class FakeDrone:
         self.dest = self.rng.choice(options)
         self.dest_lat, self.dest_lon, _ = SITES[self.dest]
 
+    def _divert_to_nearest(self):
+        self.dest = min(VERTIPORTS, key=lambda v: math.hypot(
+            SITES[v][0] - self.lat, (SITES[v][1] - self.lon) * math.cos(math.radians(self.lat))))
+        self.dest_lat, self.dest_lon, _ = SITES[self.dest]
+
     def step(self, dt: float) -> list[dict]:
         """Advance the drone by dt seconds. Returns any events produced this tick."""
         events = []
+        self.clock += dt
 
-        if self.status == "EMERGENCY":
-            # Hold position and keep reporting; no new trips or random events.
+        if self.status == "LANDED":
+            self.battery = min(100.0, self.battery + self.CHARGE_PCT_PER_S * dt)
+            if self.clock >= self.ground_until and self.battery >= 90:
+                self.status, self.low_battery_reported = "EN_ROUTE", False
+                self.speed_mps, self.alt_m = self.cruise_speed, self.rng.uniform(60, 120)
+                self._new_destination()
+            return events
+
+        if self.status == "EMERGENCY" and self.clock < self.hold_until:
+            # Hold position and keep reporting until the emergency landing starts.
             self.speed_mps = 0.0
             self.battery = max(0.0, self.battery - 0.02 * dt)
             return events
+        if self.status == "EMERGENCY" and self.speed_mps == 0.0:
+            self.speed_mps = 6.0                    # slow emergency approach
+            self._divert_to_nearest()
 
         # Fly toward destination.
         dlat = self.dest_lat - self.lat
         dlon = (self.dest_lon - self.lon) * math.cos(math.radians(self.lat))
         dist_m = math.hypot(dlat, dlon) * METERS_PER_DEG_LAT
         if dist_m < 50:
-            self._new_destination()  # arrived; pick the next trip
-        else:
-            self.heading = math.degrees(math.atan2(dlon, dlat)) % 360
-            move_deg = min(self.speed_mps * dt, dist_m) / METERS_PER_DEG_LAT
-            self.lat += move_deg * math.cos(math.radians(self.heading))
-            self.lon += move_deg * math.sin(math.radians(self.heading)) / math.cos(math.radians(self.lat))
+            # Arrived: land, recharge and turn around (30-90 s, until at least 90 %).
+            self.status, self.speed_mps, self.alt_m = "LANDED", 0.0, 0.0
+            self.ground_until = self.clock + self.rng.uniform(30, 90)
+            return events
+        self.heading = math.degrees(math.atan2(dlon, dlat)) % 360
+        move_deg = min(self.speed_mps * dt, dist_m) / METERS_PER_DEG_LAT
+        self.lat += move_deg * math.cos(math.radians(self.heading))
+        self.lon += move_deg * math.sin(math.radians(self.heading)) / math.cos(math.radians(self.lat))
 
         self.alt_m = max(30, min(150, self.alt_m + self.rng.uniform(-1.5, 1.5)))
         self.battery = max(0.0, self.battery - self.rng.uniform(0.02, 0.1) * dt)
 
-        if self.battery < 20:
+        if self.battery < self.LOW_BATTERY_PCT and self.status == "EN_ROUTE":
             self.status = "LOW_BATTERY"
+            self._divert_to_nearest()
             if not self.low_battery_reported:
                 self.low_battery_reported = True
-                events.append(self._event("LOW_BATTERY", "WARNING", {"battery_pct": round(self.battery, 1)}))
+                events.append(self._event("LOW_BATTERY", "WARNING", {"battery_pct": round(self.battery, 1),
+                                                                      "diverting_to": self.dest}))
 
         # Rare random events, standing in for the AI/CV module (US6).
         if self.rng.random() < 0.01:
@@ -96,8 +129,9 @@ class FakeDrone:
                  "confidence": round(self.rng.uniform(0.6, 0.99), 2),
                  "distance_m": round(self.rng.uniform(20, 200), 1)},
             ))
-        if self.rng.random() < 0.001:
-            self.status = "EMERGENCY"
+        if self.status != "EMERGENCY" and self.rng.random() < self.EMERGENCY_RATE_PER_S * dt:
+            self.status, self.speed_mps = "EMERGENCY", 0.0
+            self.hold_until = self.clock + self.rng.uniform(60, 180)
             events.append(self._event("EMERGENCY", "CRITICAL", {"reason": "motor_fault"}))
 
         return events

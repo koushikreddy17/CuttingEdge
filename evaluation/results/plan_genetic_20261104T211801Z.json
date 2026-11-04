@@ -1,0 +1,170 @@
+{
+  "source": "synthetic",
+  "valid": true,
+  "solver": "genetic",
+  "total_cost": 2162.6,
+  "runtime_s": 0.544,
+  "assigned": 6,
+  "unassigned": {},
+  "details": {
+    "generations": 40,
+    "evaluations": 1560,
+    "population": 40,
+    "greedy_cost": 2167.6,
+    "improvement_over_greedy_pct": 0.23,
+    "fallback_reason": "quantum optimizer timed out after 0.5 s (QAOA passed its time limit after 13 evaluations)",
+    "quantum_s": 0.52
+  },
+  "routes": [
+    {
+      "drone_id": "drone-001",
+      "vertiport_id": "VP-SOUTH",
+      "pad_id": "PAD-2",
+      "slot_id": "VP-SOUTH-PAD-2-1793827320",
+      "altitude_m": 60.0,
+      "depart_at": "2026-11-04T21:18:06.713743+00:00",
+      "arrive_at": "2026-11-04T21:22:00+00:00",
+      "wait_s": 6.7,
+      "distance_m": 2870,
+      "battery_at_arrival_pct": 33.5,
+      "cost": 360.0,
+      "waypoints": [
+        {
+          "lat": 33.18937262971493,
+          "lon": -97.09416534051847,
+          "alt_m": 60.0
+        },
+        {
+          "lat": 33.19,
+          "lon": -97.125,
+          "alt_m": 60.0
+        }
+      ]
+    },
+    {
+      "drone_id": "drone-002",
+      "vertiport_id": "VP-SOUTH",
+      "pad_id": "PAD-1",
+      "slot_id": "VP-SOUTH-PAD-1-1793827290",
+      "altitude_m": 90.0,
+      "depart_at": "2026-11-04T21:18:07.784737+00:00",
+      "arrive_at": "2026-11-04T21:21:30+00:00",
+      "wait_s": 7.8,
+      "distance_m": 2562,
+      "battery_at_arrival_pct": 72.4,
+      "cost": 335.0,
+      "waypoints": [
+        {
+          "lat": 33.186481286112645,
+          "lon": -97.09778717537756,
+          "alt_m": 90.0
+        },
+        {
+          "lat": 33.19,
+          "lon": -97.125,
+          "alt_m": 90.0
+        }
+      ]
+    },
+    {
+      "drone_id": "drone-003",
+      "vertiport_id": "VP-SOUTH",
+      "pad_id": "PAD-4",
+      "slot_id": "VP-SOUTH-PAD-4-1793827290",
+      "altitude_m": 60.0,
+      "depart_at": "2026-11-04T21:18:00+00:00",
+      "arrive_at": "2026-11-04T21:21:31.540229+00:00",
+      "wait_s": 0.0,
+      "distance_m": 2515,
+      "battery_at_arrival_pct": 47.7,
+      "cost": 331.5,
+      "waypoints": [
+        {
+          "lat": 33.19129391368156,
+          "lon": -97.09801285161683,
+          "alt_m": 60.0
+        },
+        {
+          "lat": 33.19,
+          "lon": -97.125,
+          "alt_m": 60.0
+        }
+      ]
+    },
+    {
+      "drone_id": "drone-004",
+      "vertiport_id": "VP-SOUTH",
+      "pad_id": "PAD-4",
+      "slot_id": "VP-SOUTH-PAD-4-1793827320",
+      "altitude_m": 90.0,
+      "depart_at": "2026-11-04T21:18:00+00:00",
+      "arrive_at": "2026-11-04T21:22:16.065609+00:00",
+      "wait_s": 0.0,
+      "distance_m": 3278,
+      "battery_at_arrival_pct": 64.1,
+      "cost": 381.1,
+      "waypoints": [
+        {
+          "lat": 33.18745258508102,
+          "lon": -97.08990163569389,
+          "alt_m": 90.0
+        },
+        {
+          "lat": 33.19,
+          "lon": -97.125,
+          "alt_m": 90.0
+        }
+      ]
+    },
+    {
+      "drone_id": "drone-005",
+      "vertiport_id": "VP-SOUTH",
+      "pad_id": "PAD-3",
+      "slot_id": "VP-SOUTH-PAD-3-1793827320",
+      "altitude_m": 90.0,
+      "depart_at": "2026-11-04T21:18:08.871308+00:00",
+      "arrive_at": "2026-11-04T21:22:00+00:00",
+      "wait_s": 8.9,
+      "distance_m": 2977,
+      "battery_at_arrival_pct": 17.3,
+      "cost": 365.0,
+      "waypoints": [
+        {
+          "lat": 33.185988707287024,
+          "lon": -97.09337481640964,
+          "alt_m": 90.0
+        },
+        {
+          "lat": 33.19,
+          "lon": -97.125,
+          "alt_m": 90.0
+        }
+      ]
+    },
+    {
+      "drone_id": "drone-006",
+      "vertiport_id": "VP-SOUTH",
+      "pad_id": "PAD-4",
+      "slot_id": "VP-SOUTH-PAD-4-1793827350",
+      "altitude_m": 60.0,
+      "depart_at": "2026-11-04T21:18:11.141658+00:00",
+      "arrive_at": "2026-11-04T21:22:30+00:00",
+      "wait_s": 11.1,
+      "distance_m": 2862,
+      "battery_at_arrival_pct": 42.4,
+      "cost": 390.0,
+      "waypoints": [
+        {
+          "lat": 33.18736501274721,
+          "lon": -97.09440076112564,
+          "alt_m": 60.0
+        },
+        {
+          "lat": 33.19,
+          "lon": -97.125,
+          "alt_m": 60.0
+        }
+      ]
+    }
+  ]
+}

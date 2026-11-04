@@ -1,0 +1,126 @@
+{
+  "source": "synthetic",
+  "valid": true,
+  "solver": "qaoa",
+  "total_cost": 1396.6,
+  "runtime_s": 0.394,
+  "assigned": 4,
+  "unassigned": {},
+  "details": {
+    "qubits": 12,
+    "options_per_drone": 3,
+    "reps": 2,
+    "shots": 2048,
+    "evaluations": 55,
+    "circuit_depth": 17,
+    "two_qubit_gates": 32,
+    "conflict_pairs": 4,
+    "valid_sample_fraction": 0.0903,
+    "final_best_energy_probability": 0.0077,
+    "optimizer_converged": true,
+    "fallback_reason": null,
+    "quantum_s": 0.394
+  },
+  "routes": [
+    {
+      "drone_id": "drone-001",
+      "vertiport_id": "VP-SOUTH",
+      "pad_id": "PAD-1",
+      "slot_id": "VP-SOUTH-PAD-1-1793827290",
+      "altitude_m": 60.0,
+      "depart_at": "2026-11-04T21:17:36.713743+00:00",
+      "arrive_at": "2026-11-04T21:21:30+00:00",
+      "wait_s": 3.7,
+      "distance_m": 2870,
+      "battery_at_arrival_pct": 33.5,
+      "cost": 357.0,
+      "waypoints": [
+        {
+          "lat": 33.18937262971493,
+          "lon": -97.09416534051847,
+          "alt_m": 60.0
+        },
+        {
+          "lat": 33.19,
+          "lon": -97.125,
+          "alt_m": 60.0
+        }
+      ]
+    },
+    {
+      "drone_id": "drone-002",
+      "vertiport_id": "VP-SOUTH",
+      "pad_id": "PAD-2",
+      "slot_id": "VP-SOUTH-PAD-2-1793827260",
+      "altitude_m": 90.0,
+      "depart_at": "2026-11-04T21:17:37.784737+00:00",
+      "arrive_at": "2026-11-04T21:21:00+00:00",
+      "wait_s": 4.8,
+      "distance_m": 2562,
+      "battery_at_arrival_pct": 72.4,
+      "cost": 332.0,
+      "waypoints": [
+        {
+          "lat": 33.186481286112645,
+          "lon": -97.09778717537756,
+          "alt_m": 90.0
+        },
+        {
+          "lat": 33.19,
+          "lon": -97.125,
+          "alt_m": 90.0
+        }
+      ]
+    },
+    {
+      "drone_id": "drone-003",
+      "vertiport_id": "VP-SOUTH",
+      "pad_id": "PAD-4",
+      "slot_id": "VP-SOUTH-PAD-4-1793827260",
+      "altitude_m": 60.0,
+      "depart_at": "2026-11-04T21:17:33+00:00",
+      "arrive_at": "2026-11-04T21:21:04.540229+00:00",
+      "wait_s": 0.0,
+      "distance_m": 2515,
+      "battery_at_arrival_pct": 47.7,
+      "cost": 331.5,
+      "waypoints": [
+        {
+          "lat": 33.19129391368156,
+          "lon": -97.09801285161683,
+          "alt_m": 60.0
+        },
+        {
+          "lat": 33.19,
+          "lon": -97.125,
+          "alt_m": 60.0
+        }
+      ]
+    },
+    {
+      "drone_id": "drone-004",
+      "vertiport_id": "VP-SOUTH",
+      "pad_id": "PAD-3",
+      "slot_id": "VP-SOUTH-PAD-3-1793827290",
+      "altitude_m": 60.0,
+      "depart_at": "2026-11-04T21:17:33+00:00",
+      "arrive_at": "2026-11-04T21:21:49.065609+00:00",
+      "wait_s": 0.0,
+      "distance_m": 3278,
+      "battery_at_arrival_pct": 64.1,
+      "cost": 376.1,
+      "waypoints": [
+        {
+          "lat": 33.18745258508102,
+          "lon": -97.08990163569389,
+          "alt_m": 60.0
+        },
+        {
+          "lat": 33.19,
+          "lon": -97.125,
+          "alt_m": 60.0
+        }
+      ]
+    }
+  ]
+}
