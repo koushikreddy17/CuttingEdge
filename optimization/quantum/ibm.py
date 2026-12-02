@@ -225,9 +225,15 @@ def poll(job_id: str) -> dict:
 def usage(job) -> dict:
     try:
         m = job.metrics()
-        ts = m.get("timestamps", {})
-        return {"quantum_seconds": (m.get("usage") or {}).get("quantum_seconds"), "created": ts.get("created"),
-                "running": ts.get("running"), "finished": ts.get("finished")}
+        ts = m.get("timestamps") or {}
+        use = m.get("usage") or {}
+        qs = use.get("quantum_seconds") or use.get("seconds")
+        if qs is None and ts.get("running") and ts.get("finished"):
+            from datetime import datetime
+            parse = lambda v: datetime.fromisoformat(str(v).replace("Z", "+00:00"))
+            qs = round((parse(ts["finished"]) - parse(ts["running"])).total_seconds(), 1)   # time on the QPU side
+        return {"quantum_seconds": qs, "created": ts.get("created"), "running": ts.get("running"),
+                "finished": ts.get("finished")}
     except Exception:
         return {}
 
