@@ -12,8 +12,12 @@ client = TestClient(server.app)
 
 @pytest.fixture(autouse=True)
 def no_database(monkeypatch):
-    # nothing listens on port 1, so every database call fails fast
+    # nothing listens on port 1, so every database and route-service call fails fast
     monkeypatch.setattr(server.config, "PG_DSN", "postgresql://nobody:nobody@127.0.0.1:1/none")
+    from ui import routing_client
+    monkeypatch.setattr(routing_client, "ADDRESS", "127.0.0.1:1")
+    monkeypatch.setattr(routing_client, "_stub", None)
+    monkeypatch.delenv("IBM_QUANTUM_TOKEN", raising=False)
 
 
 def test_page_and_bundled_libraries_are_served():
@@ -81,3 +85,43 @@ def test_lab_skips_qaoa_for_large_fleets_but_runs_classical():
 def test_bad_requests_are_rejected():
     assert client.post("/api/plan", json={"solver": "magic"}).status_code == 422
     assert client.post("/api/lab", json={"drones": 0}).status_code == 422
+
+
+def test_page_and_own_scripts_are_revalidated_but_libraries_cache():
+    assert client.get("/").headers["cache-control"] == "no-cache"
+    assert client.get("/static/app.js").headers["cache-control"] == "no-cache"
+    assert "cache-control" not in client.get("/static/vendor/leaflet/leaflet.js").headers
+
+
+def test_routing_reports_an_unreachable_route_service():                      # [US7]
+    r = client.get("/api/routing").json()
+    assert r["available"] is False and r["assignments"] == [] and r["plans"] == []
+    assert client.post("/api/routing/replan", json={"all_active": True}).status_code == 503
+    assert client.post("/api/routing/auto", json={"enabled": False}).status_code == 503
+
+
+def test_quantum_hardware_without_an_ibm_key():
+    s = client.get("/api/quantum/status?refresh=true").json()
+    assert s["token_configured"] is False and "FakeFez" in s["fake_backends"]
+    assert client.post("/api/quantum/run", json={"target": "ibm"}).status_code == 400          # needs the key
+    assert client.post("/api/quantum/run", json={"target": "rm -rf"}).status_code == 422
+    assert client.post("/api/quantum/run", json={"drones": 9}).status_code == 422
+
+
+def test_quantum_run_on_the_ideal_simulator_completes():
+    import time
+    run = client.post("/api/quantum/run", json={"drones": 2, "target": "aer", "shots": 1024}).json()
+    for _ in range(120):
+        rec = client.get(f"/api/quantum/jobs/{run['run_id']}").json()
+        if rec["status"] in ("DONE", "ERROR"):
+            break
+        time.sleep(0.25)
+    assert rec["status"] == "DONE", rec.get("error")
+    assert rec["measured"]["found_optimum"] and rec["ideal"]["shots"] == 1024
+    assert any(j["run_id"] == run["run_id"] for j in client.get("/api/quantum/jobs").json()["jobs"])
+
+
+def test_evaluation_without_database_and_benchmark_validation():               # [US9]
+    e = client.get("/api/evaluation").json()
+    assert e["db"] == "unavailable" and "benchmark" in e
+    assert client.post("/api/evaluation/benchmark", json={"sizes": [0, 99]}).status_code == 422

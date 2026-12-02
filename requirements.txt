@@ -18,8 +18,10 @@ httpx>=0.27               # FastAPI test client
 
 # dwave-ocean-sdk>=6.0      # optional later: send the same QUBO to simulated/real annealing
 
-# Later: gRPC, AI/CV
-# grpcio>=1.60
-# grpcio-tools>=1.60
-# torch
-# ultralytics
+# US7: gRPC command & control (generated code in common/rpc needs these versions)
+grpcio>=1.86
+protobuf>=7.35
+grpcio-tools>=1.86        # only to regenerate common/rpc after editing proto/aeroquanta.proto
+
+# Real quantum hardware: IBM Quantum Platform (Qiskit Runtime), incl. noisy device models
+qiskit-ibm-runtime>=0.40

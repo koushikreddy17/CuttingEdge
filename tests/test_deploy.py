@@ -16,6 +16,7 @@ K8S = ROOT / "deploy" / "k8s"
 # service module -> its Dockerfile and image name
 SERVICES = {
     "cloud.ingestion.fleet_state_manager": ("cloud/ingestion/Dockerfile", "aeroquanta/fleet-state-manager"),
+    "cloud.route_service.server": ("cloud/route_service/Dockerfile", "aeroquanta/route-service"),
     "edge.drone_node.fake_drone": ("edge/drone_node/Dockerfile", "aeroquanta/drone-sim"),
     "edge.vertiport_node.fake_vertiport": ("edge/vertiport_node/Dockerfile", "aeroquanta/vertiport-sim"),
     "ui.server": ("ui/Dockerfile", "aeroquanta/control-center"),
@@ -103,7 +104,7 @@ def test_scalable_workloads():
     sim = docs["drone-sim"]
     assert sim["kind"] == "StatefulSet"           # stable pod numbers -> distinct drone ids
     assert "auto" in sim["spec"]["template"]["spec"]["containers"][0]["args"]
-    for single in ("kafka", "postgres", "vertiport-sim"):
+    for single in ("kafka", "postgres", "vertiport-sim", "route-service"):
         assert docs[single]["spec"]["replicas"] == 1
 
 
@@ -128,3 +129,24 @@ def test_partition_assignment_is_logged_readably():
     parts = [TP("drone.telemetry", 3), TP("drone.events", 1), TP("drone.telemetry", 0)]
     assert describe_assignment(parts) == "drone.events [1] drone.telemetry [0,3]"
     assert describe_assignment([]) == "none"
+
+
+def test_simulators_and_control_center_reach_the_route_service():  # [US7]
+    docs = {(d["kind"], d["metadata"]["name"]): d for _, d in k8s_docs()}
+    cfg = docs[("ConfigMap", "aeroquanta-config")]["data"]
+    svc = docs[("Service", "route-service")]["spec"]["ports"][0]
+    assert cfg["ROUTE_SERVICE_ADDR"] == f"route-service:{svc['port']}"
+    for kind, name in (("StatefulSet", "drone-sim"), ("Deployment", "vertiport-sim"), ("Deployment", "control-center")):
+        refs = docs[(kind, name)]["spec"]["template"]["spec"]["containers"][0].get("envFrom", [])
+        assert {"configMapRef": {"name": "aeroquanta-config"}} in refs, name
+    cc = docs[("Deployment", "control-center")]["spec"]["template"]["spec"]["containers"][0]["envFrom"]
+    assert {"secretRef": {"name": "ibm-quantum", "optional": True}} in cc   # IBM key is optional
+
+
+def test_generated_grpc_code_matches_the_proto():  # [US7]
+    from common.rpc import aeroquanta_pb2 as pb
+    proto = (ROOT / "proto" / "aeroquanta.proto").read_text()
+    for rpc in re.findall(r"rpc (\w+) \(", proto):
+        assert rpc in pb.DESCRIPTOR.services_by_name["RouteService"].methods_by_name, rpc
+    for msg in re.findall(r"^message (\w+)", proto, re.M):
+        assert msg in pb.DESCRIPTOR.message_types_by_name, msg

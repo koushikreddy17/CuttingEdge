@@ -1,6 +1,6 @@
 # Fleet State Manager  —  cloud service  [US3]
 # Build from the repo root:
-#   docker build -f cloud/ingestion/Dockerfile -t aeroquanta/fleet-state-manager:0.3.0 .
+#   docker build -f cloud/ingestion/Dockerfile -t aeroquanta/fleet-state-manager:0.4.0 .
 FROM python:3.12-slim
 
 ENV PYTHONUNBUFFERED=1 \

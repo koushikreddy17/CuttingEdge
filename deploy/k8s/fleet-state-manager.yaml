@@ -19,7 +19,7 @@ spec:
       terminationGracePeriodSeconds: 15   # it stops cleanly on SIGTERM and leaves the group
       containers:
         - name: fleet-state-manager
-          image: aeroquanta/fleet-state-manager:0.3.0
+          image: aeroquanta/fleet-state-manager:0.4.0
           imagePullPolicy: IfNotPresent    # built locally with deploy/build-images.sh
           envFrom:
             - configMapRef: {name: aeroquanta-config}

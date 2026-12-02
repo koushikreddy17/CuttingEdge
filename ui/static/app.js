@@ -1,5 +1,6 @@
 "use strict";
-/* AeroQuanta Control Center — Live operations + Optimizer lab. Plain JS, Leaflet, Chart.js. */
+/* AeroQuanta Control Center — Live operations (with the gRPC route service), Optimizer lab,
+   Quantum hardware (IBM Quantum) and Evaluation. Plain JS, Leaflet, Chart.js. */
 
 const $ = (id) => document.getElementById(id);
 const STATUS_COLOR = { EN_ROUTE: "#2563eb", LANDED: "#64748b", LOW_BATTERY: "#d97706", EMERGENCY: "#dc2626",
@@ -15,6 +16,7 @@ const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<
 const clock = (epoch) => new Date(Math.round(epoch) * 1000).toLocaleTimeString([], { hour12: false });
 const shortId = (id) => id.replace("drone-", "D");
 const fixed = (v, n = 0) => (v === null || v === undefined || Number.isNaN(v) ? "–" : Number(v).toFixed(n));
+const pctSmall = (f) => (f > 0 && f < 0.001 ? "<0.1%" : `${fixed(100 * f, 1)}%`);
 const tag = (solver) => `<span class="tag" style="background:${SOLVER_COLOR[solver] || "#334155"}">${SOLVER_NAME[solver] || solver}</span>`;
 
 // OpenStreetMap standard tiles: free, no API key (CARTO's style now needs one and watermarks
@@ -46,26 +48,31 @@ document.querySelectorAll(".tab-btn").forEach((b) => (b.onclick = () => {
   document.querySelectorAll(".tab-btn").forEach((x) => x.classList.toggle("active", x === b));
   document.querySelectorAll(".tab-panel").forEach((p) => p.classList.toggle("active", p.id === "tab-" + b.dataset.tab));
   setTimeout(() => { liveMap.invalidateSize(); labMap.invalidateSize(); if (lab) fitLab(); }, 60);
+  if (b.dataset.tab === "quantum") { loadQuantumStatus(false); pollJobs(); }
+  if (b.dataset.tab === "eval") loadEval();
 }));
 
 /* =====================================================================================
    LIVE OPERATIONS
    ===================================================================================== */
 const liveMap = baseMap("liveMap");
-const LV = { vp: L.layerGroup().addTo(liveMap), trail: L.layerGroup().addTo(liveMap), route: L.layerGroup().addTo(liveMap),
-             ring: L.layerGroup().addTo(liveMap), drone: L.layerGroup().addTo(liveMap) };
+const LV = { vp: L.layerGroup().addTo(liveMap), trail: L.layerGroup().addTo(liveMap), dispatch: L.layerGroup().addTo(liveMap),
+             route: L.layerGroup().addTo(liveMap), ring: L.layerGroup().addTo(liveMap), drone: L.layerGroup().addTo(liveMap) };
 const droneMk = new Map(), trailLn = new Map(), ringMk = new Map(), vpMk = new Map();
 let lastState = null, slotData = null, plan = null, planShown = null;
 const chRate = lineChart("chRate", [["telemetry", "#2563eb"], ["vertiport snapshots", "#16a34a"]]);
-const chLat = lineChart("chLat", [["p50", "#0891b2"], ["p95", "#ea580c"]], "ms");
+const chLat = lineChart("chLat", [["Kafka p50", "#0891b2"], ["Kafka p95", "#ea580c"], ["gRPC p50", "#16a34a"], ["gRPC p95", "#9333ea"]], "ms");
+let rsState = null;                       // last /api/routing answer (route service over gRPC)
 
 $("liveLegend").innerHTML =
-  Object.entries({ "En route": "EN_ROUTE", Landed: "LANDED", "Low battery": "LOW_BATTERY", Emergency: "EMERGENCY" })
+  Object.entries({ "En route": "EN_ROUTE", Holding: "HOLDING", Landed: "LANDED", "Low battery": "LOW_BATTERY", Emergency: "EMERGENCY" })
     .map(([n, s]) => `<span><i style="background:${STATUS_COLOR[s]}"></i>${n}</span>`).join("") +
   ["60 m", "90 m", "120 m"].map((n, i) => `<span><i class="ln" style="background:${LAYER_COLOR[i]}"></i>route at ${n}</span>`).join("") +
-  `<span><i style="background:${VP_COLOR.OPEN};outline:2px solid #fff"></i>vertiport (open / degraded / closed) · label = free/total pads, q = landing queue</span>`;
+  `<span><i class="ln" style="background:repeating-linear-gradient(90deg,#334155 0 8px,transparent 8px 12px)"></i>what-if plan (dashed outline)</span>` +
+  `<span><i style="background:${VP_COLOR.OPEN};outline:2px solid #fff"></i>vertiport (open / degraded / closed) · label = free/total pads, q = drones queued or booked inbound</span>`;
 
 ["tTrails", "tRings", "tLabels"].forEach((id) => ($(id).onchange = () => lastState && renderDrones(lastState.drones)));
+$("tDispatched").onchange = () => lastState && drawDispatched(lastState.routes || []);
 $("tRoutes").onchange = () => drawPlanRoutes();
 
 function setDbPill(cls, text) {
@@ -75,8 +82,26 @@ function setDbPill(cls, text) {
 }
 
 function droneTip(d) {
+  const r = (lastState?.routes || []).find((x) => x.drone_id === d.id);
   return `<b>${esc(d.id)}</b> · ${esc(d.status)}<br>battery ${fixed(d.battery_pct)}% · altitude ${fixed(d.alt_m)} m<br>` +
-         `speed ${fixed(d.speed_mps, 1)} m/s · heading to ${esc(d.dest || "–")}`;
+         `speed ${fixed(d.speed_mps, 1)} m/s · heading to ${esc(d.dest || "–")}` +
+         (r ? `<br>route (gRPC): ${esc(r.vertiport_id)} ${esc(r.pad_id)} at ${fixed(r.altitude_m)} m, slot ${clock(r.window_start)}` : "");
+}
+
+/* routes the route service dispatched over gRPC: drone position -> assigned vertiport, at its layer */
+function drawDispatched(routes) {
+  LV.dispatch.clearLayers();
+  if (!$("tDispatched").checked) return;
+  for (const r of routes) {
+    const a = [r.lat, r.lon], b = [r.target_lat, r.target_lon], c = LAYER_COLOR[r.layer] || "#334155";
+    L.polyline([a, b], { color: c, weight: 3, opacity: 0.85 })
+      .bindTooltip(`<b>${esc(r.drone_id)}</b> → ${esc(r.vertiport_id)} ${esc(r.pad_id)} · ${fixed(r.altitude_m)} m<br>` +
+                   `slot ${clock(r.window_start)} · lands ${clock(r.arrive_at)}<br>${esc(r.kind.toLowerCase())} by ${esc(SOLVER_NAME[r.solver] || r.solver)}` +
+                   ` · ${esc(r.status.toLowerCase())}${r.rtt_ms != null ? ` (${fixed(r.rtt_ms, 1)} ms)` : ""}` +
+                   `<br>booking ${esc((r.booking_status || "").toLowerCase())}${r.reason ? `<br>${esc(r.reason)}` : ""}`, { sticky: true })
+      .addTo(LV.dispatch);
+    L.circleMarker(b, { radius: 3, color: c, weight: 2, fillColor: c, fillOpacity: 1 }).addTo(LV.dispatch);
+  }
 }
 
 function renderDrones(drones) {
@@ -145,6 +170,10 @@ function eventText(e) {
     case "LANDING_ZONE_BLOCKED": return `all ${d.pads_total} pads blocked · ${d.queue_length} waiting`;
     case "LOW_BATTERY": return `battery ${d.battery_pct}%${d.diverting_to ? " · diverting to " + d.diverting_to : ""}`;
     case "EMERGENCY": return d.reason || "";
+    case "ROUTE_ASSIGNED": return `→ ${d.vertiport_id} ${d.pad_id} at ${d.altitude_m} m · lands in ${d.arrive_in_s} s · ${SOLVER_NAME[d.solver] || d.solver}`;
+    case "REROUTED": return `${d.previous} → ${d.vertiport_id} ${d.pad_id} at ${d.altitude_m} m · ${d.reason} · ${SOLVER_NAME[d.solver] || d.solver}`;
+    case "BOOKING_CANCELLED": return `${d.drone_id}'s booking on ${d.pad_id} ${d.status}: ${d.reason}`;
+    case "SLOT_MISSED": return d.detail || "";
     default: return Object.entries(d).map(([k, v]) => `${k}=${v}`).join(", ");
   }
 }
@@ -166,7 +195,8 @@ function pushMetrics(s) {
     ch.update("none");
   };
   push(chRate, [m.telemetry_per_s ?? 0, m.snapshots_per_s ?? 0]);
-  push(chLat, [m.latency_p50_ms, m.latency_p95_ms]);
+  const g = rsState?.available ? rsState : null;
+  push(chLat, [m.latency_p50_ms, m.latency_p95_ms, g && g.commands_acked ? g.rtt_p50_ms : null, g && g.commands_acked ? g.rtt_p95_ms : null]);
 }
 
 function renderState(s) {
@@ -186,6 +216,7 @@ function renderState(s) {
       : "Waiting for data… start the drone and vertiport simulators and the Fleet State Manager.";
   } else empty.classList.remove("show");
   renderDrones(s.drones);
+  drawDispatched(s.routes || []);
   renderVertiports(s);
   renderEvents(s.events);
   pushMetrics(s);
@@ -210,6 +241,7 @@ function renderSlots() {
   const byKey = new Map(slotData.slots.map((s) => [`${s.vertiport_id}|${s.pad_id}|${Math.round(s.start)}`, s]));
   const shown = plan && planShown && plan.plans[planShown]?.routes ? plan.plans[planShown] : null;
   const planned = new Map((shown?.routes || []).map((r) => [r.slot_id, r]));
+  const booked = new Map((lastState.routes || []).map((r) => [r.slot_id, r]));
   const pc = SOLVER_COLOR[shown?.solver] || SOLVER_COLOR.qaoa;
   const cols = Array.from({ length: BOARD_COLS }, (_, k) => base + k * SLOT);
   const padsOf = (id) => {
@@ -223,9 +255,12 @@ function renderSlots() {
       for (const [k, start] of cols.entries()) {
         const s = byKey.get(`${vp}|${pad}|${start}`), id = `${vp}-${pad}-${start}`;
         let cls = s ? { AVAILABLE: "free", RESERVED: "res", BLOCKED: "blk" }[s.state] || "unk" : "unk";
+        const g = booked.get(id);
+        if (g && s && s.state === "RESERVED" && s.reserved_by === g.drone_id) cls += " grpc";
         let text = "", title = s ? `${s.state}${s.reserved_by ? " · " + s.reserved_by : ""}${s.purpose ? " · " + s.purpose : ""}` : "not yet published (assumed free by the optimizer)";
         const r = planned.get(id);
         if (r) { cls += " planned"; text = shortId(r.drone_id); title = `planned: ${r.drone_id} at ${r.altitude_m} m, lands ${r.arrive_at.slice(11, 19)} UTC`; }
+        else if (g && cls.includes("grpc")) { text = shortId(g.drone_id); title = `booked via gRPC: ${g.drone_id} at ${g.altitude_m} m · ${g.kind.toLowerCase()} by ${SOLVER_NAME[g.solver] || g.solver}`; }
         else if (s && s.state === "RESERVED" && s.reserved_by) text = `<span style="opacity:.6">${shortId(s.reserved_by)}</span>`;
         html += `<td class="c ${cls}${k === 0 ? " nowcol" : ""}" title="${esc(title)}" style="${r ? `outline-color:${pc};color:${pc}` : ""}">${text}</td>`;
       }
@@ -318,10 +353,10 @@ function drawPlanRoutes() {
   for (const r of p.routes) {
     const a = [r.waypoints[0].lat, r.waypoints[0].lon], b = [r.waypoints[1].lat, r.waypoints[1].lon];
     const c = LAYER_COLOR[r.layer];
-    L.polyline([a, b], { color: "#fff", weight: 7, opacity: 0.9 }).addTo(LV.route);
+    L.polyline([a, b], { color: "#334155", weight: 7, opacity: 0.55, dashArray: "8 6" }).addTo(LV.route);
     L.polyline([a, b], { color: c, weight: 4, opacity: 0.95, dashArray: r.wait_s > 1 ? "10 6" : null })
       .bindTooltip(`<b>${r.drone_id}</b> → ${r.vertiport_id} ${r.pad_id}<br>${r.altitude_m} m · depart +${fixed(r.depart_s)} s · land +${fixed(r.arrive_s)} s` +
-                   `${r.wait_s > 1 ? `<br>holds ${fixed(r.wait_s)} s first` : ""}<br>${SOLVER_NAME[p.solver]} plan`, { sticky: true })
+                   `${r.wait_s > 1 ? `<br>holds ${fixed(r.wait_s)} s first` : ""}<br>what-if ${SOLVER_NAME[p.solver]} plan (not dispatched)`, { sticky: true })
       .addTo(LV.route);
     L.circleMarker(a, { radius: 4, color: c, weight: 2, fillColor: "#fff", fillOpacity: 1 }).addTo(LV.route);
   }
@@ -553,4 +588,289 @@ function renderQaoa() {
   chHist.data.datasets[0].data = samples.map((s) => s.count);
   chHist.data.datasets[0].backgroundColor = colors;
   chHist.update();
+}
+
+/* =====================================================================================
+   ROUTE SERVICE (gRPC)  [US7, US8]
+   ===================================================================================== */
+const st = (v) => (v ? `<span class="st ${esc(v)}">${esc(v.toLowerCase())}</span>` : "–");
+
+async function pollRouting() {
+  try { const r = await fetch("/api/routing"); rsState = await r.json(); renderRouting(); }
+  catch (e) { rsState = { available: false, error: "Control Center unreachable" }; renderRouting(); }
+  finally { setTimeout(pollRouting, 2000); }
+}
+
+function renderRouting() {
+  const s = rsState, pill = $("pillGrpc");
+  if (!s?.available) {
+    pill.className = "pill g-off"; pill.querySelector("span").textContent = "gRPC offline";
+    $("rsStatus").innerHTML = `<span class="bad">Route service unreachable</span> (${esc(s?.error || "")}). Drones fly on their own; start it with ` +
+      `<span class="mono">kubectl -n aeroquanta get pods -l app=route-service</span>.`;
+    $("rsChips").innerHTML = ""; $("rsLastPlan").innerHTML = "";
+  } else {
+    pill.className = "pill g-ok";
+    pill.querySelector("span").innerHTML = `gRPC <b>${s.drones_reachable}</b> linked`;
+    $("autoReplan").checked = s.auto_replan;
+    $("rsStatus").innerHTML = `${s.auto_replan ? `Re-routing automatically every ${fixed(s.replan_interval_s)} s, ${s.plan_batch} drones per optimizer run` :
+      `<b>Automatic re-routing is off</b> — use the buttons below`} · ${esc(s.address)}`;
+    const chip = (v, l) => `<div class="chip"><b>${v}</b>${l}</div>`;
+    $("rsChips").innerHTML = [
+      chip(`${s.drone_nodes}/${s.vertiport_nodes}`, "drone / vertiport nodes"), chip(s.drones_reachable, "drones on gRPC"),
+      chip(`${s.commands_acked}/${s.commands_sent}`, "commands acked"),
+      chip(s.commands_acked ? `${fixed(s.rtt_p50_ms, 1)} ms` : "–", `round trip p50 (p95 ${s.commands_acked ? fixed(s.rtt_p95_ms, 1) : "–"})`),
+    ].join("");
+    const p = s.last_plan || {};
+    if (p.plan_id) {
+      const fb = p.fallback_reason;
+      const what = fb ? `<b>${esc(SOLVER_NAME[p.solver] || p.solver)}</b> (classical fallback: ${esc(fb)})`
+                      : `<b>${esc(SOLVER_NAME[p.solver] || p.solver)}</b>${p.qubits ? ` on ${p.qubits} qubits` : ""}`;
+      $("rsLastPlan").innerHTML = `<div class="banner ${fb ? "fb" : p.solver === "qaoa" ? "q" : ""}" style="margin:8px 0">Last plan ${clock(p.created)} · ` +
+        `${p.assigned}/${p.drones} drones by ${what} in ${fixed(p.runtime_s, 2)} s · ${esc(p.trigger)}` +
+        `${p.committed_routes ? ` · kept clear of ${p.committed_routes} routes in flight` : ""}</div>`;
+    } else $("rsLastPlan").innerHTML = `<div class="hint">No plan yet — waiting for drones to connect over gRPC.</div>`;
+  }
+  const rows = (s?.assignments || []).slice(0, 25);
+  $("rsTable").innerHTML = rows.length ? `<table class="tbl rs-tbl"><tr><th>Drone</th><th title="↻ = re-route">Command</th>
+      <th>Drone ack</th><th class="num">RTT</th><th>Booking</th></tr>` + rows.map((a) =>
+      `<tr title="${clock(a.sent_at)} · ${esc(a.kind.toLowerCase())} · ${esc(a.reason || "")}${a.booking_reason ? " · " + esc(a.booking_reason) : ""}">
+       <td><b>${shortId(a.drone_id)}</b></td>
+       <td>${a.kind === "REROUTE" ? '<b class="rr">↻</b>' : "→"} ${esc(a.vertiport_id.replace("VP-", ""))} ${esc(a.pad_id.replace("PAD-", "P"))} · ${fixed(a.altitude_m)} m</td>
+       <td>${st(a.status)}</td><td class="num">${a.rtt_ms != null ? fixed(a.rtt_ms, 1) + " ms" : "–"}</td><td>${st(a.booking_status)}</td></tr>`).join("") + "</table>"
+    : `<div class="hint" style="margin:0">No commands yet.</div>`;
+}
+
+$("autoReplan").onchange = async (e) => {
+  try {
+    const r = await fetch("/api/routing/auto", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ enabled: e.target.checked }) });
+    if (!r.ok) throw new Error((await r.json()).detail);
+  } catch (err) { $("rsReplanStatus").innerHTML = `<span class="bad">${esc(err.message)}</span>`; }
+};
+
+async function replan(all) {
+  const btns = [$("rsReplanAll"), $("rsReplan")];
+  btns.forEach((b) => (b.disabled = true));
+  $("rsReplanStatus").innerHTML = `<span class="spin"></span>${all ? "Re-planning every flying drone" : "Planning drones that need a route"} and sending the routes over gRPC…`;
+  try {
+    const r = await fetch("/api/routing/replan", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ all_active: all }) });
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.detail || "failed");
+    const solvers = [...new Set((j.plans || []).map((p) => (p.fallback_reason ? "genetic (fallback)" : SOLVER_NAME[p.solver] || p.solver)))].join(", ");
+    $("rsReplanStatus").innerHTML = `${esc(j.message)}${solvers ? ` · ${esc(solvers)}` : ""}.`;
+  } catch (e) { $("rsReplanStatus").innerHTML = `<span class="bad">${esc(e.message)}</span>`; }
+  finally { btns.forEach((b) => (b.disabled = false)); }
+}
+$("rsReplanAll").onclick = () => replan(true);
+$("rsReplan").onclick = () => replan(false);
+pollRouting();
+
+/* =====================================================================================
+   QUANTUM HARDWARE (IBM Quantum)
+   ===================================================================================== */
+let qStatus = null, qJobs = [], qSelected = null, chQIdeal = null, chQMeasured = null, jobsTimer = null;
+
+async function loadQuantumStatus(refresh) {
+  $("qConn").innerHTML = `<span class="spin"></span>Checking IBM Quantum…`;
+  try { qStatus = await (await fetch(`/api/quantum/status${refresh ? "?refresh=true" : ""}`)).json(); }
+  catch (e) { qStatus = { token_configured: false, error: e.message, backends: [], fake_backends: [] }; }
+  renderQuantumStatus();
+}
+$("qRefresh").onclick = () => loadQuantumStatus(true);
+
+function renderQuantumStatus() {
+  const s = qStatus;
+  if (!s.token_configured) {
+    $("qConn").innerHTML = `<b>No IBM Quantum API key configured.</b> Real QPUs are disabled; the ideal simulator and the noisy IBM device models work offline. ` +
+      `To connect, create the <span class="mono">ibm-quantum</span> secret (README → IBM Quantum) and restart the Control Center.`;
+  } else if (s.error) {
+    $("qConn").innerHTML = `<span class="bad">Could not reach IBM Quantum:</span> ${esc(s.error)}`;
+  } else {
+    $("qConn").innerHTML = `<span class="ok">Connected to IBM Quantum Platform</span>${s.instance ? ` · instance ${esc(s.instance)}` : ""} · ${s.backends.length} QPUs available`;
+  }
+  $("qBackends").innerHTML = s.backends?.length ? `<table class="tbl"><tr><th>QPU</th><th class="num">Qubits</th><th class="num">Jobs waiting</th></tr>` +
+    s.backends.map((b) => `<tr><td><b>${esc(b.name)}</b></td><td class="num">${b.qubits}</td><td class="num">${b.pending_jobs ?? "–"}</td></tr>`).join("") + "</table>" : "";
+  const opts = [["aer", "Qiskit Aer · ideal simulator (no noise)"],
+    ...(s.fake_backends || []).map((f) => [`fake:${f}`, `${f} · noisy model of a real IBM device (local)`])];
+  if (s.token_configured && !s.error) {
+    opts.push(["ibm", "IBM Quantum · least busy real QPU"]);
+    (s.backends || []).forEach((b) => opts.push([`ibm:${b.name}`, `IBM Quantum · ${b.name} (${b.pending_jobs ?? "?"} jobs waiting)`]));
+  }
+  const cur = $("qTarget").value;
+  $("qTarget").innerHTML = opts.map(([v, l]) => `<option value="${esc(v)}">${esc(l)}</option>`).join("");
+  if (opts.some(([v]) => v === cur)) $("qTarget").value = cur; else $("qTarget").value = opts.find(([v]) => v.startsWith("fake:"))?.[0] || "aer";
+}
+
+$("qRun").onclick = async () => {
+  const body = { drones: +$("qN").value || 3, busy: (+$("qBusy").value || 0) / 100, seed: +$("qSeed").value || 0,
+                 clustered: $("qCluster").checked, target: $("qTarget").value, shots: +$("qShots").value || 4096 };
+  $("qRun").disabled = true;
+  try {
+    const r = await fetch("/api/quantum/run", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    const j = await r.json();
+    if (!r.ok) throw new Error(typeof j.detail === "string" ? j.detail : JSON.stringify(j.detail));
+    qSelected = j.run_id;
+    $("qRunStatus").innerHTML = `Run <b>${esc(j.run_id)}</b> started — it appears below and updates by itself.`;
+    pollJobs();
+  } catch (e) { $("qRunStatus").innerHTML = `<span class="bad">${esc(e.message)}</span>`; }
+  finally { $("qRun").disabled = false; }
+};
+
+async function pollJobs() {
+  clearTimeout(jobsTimer);
+  try { qJobs = (await (await fetch("/api/quantum/jobs")).json()).jobs || []; renderJobs(); }
+  catch (e) { /* keep last */ }
+  const busy = qJobs.some((j) => !["DONE", "ERROR"].includes(j.status));
+  if (document.querySelector("#tab-quantum.active") || busy) jobsTimer = setTimeout(pollJobs, busy ? 2000 : 10000);
+}
+
+const pc = (f) => (f == null ? "–" : pctSmall(f));
+function renderJobs() {
+  $("qJobs").innerHTML = qJobs.length ? `<table class="tbl"><tr><th>Run</th><th>Started</th><th>Target</th><th class="num">Qubits</th><th>Status</th>
+      <th class="num">Valid shots</th><th class="num">P(optimum)</th><th>Found optimum</th><th class="num">Depth on device</th></tr>` +
+    qJobs.map((j) => {
+      const m = j.measured || {};
+      return `<tr class="click ${j.run_id === qSelected ? "sel" : ""}" data-id="${esc(j.run_id)}"><td class="mono">${esc(j.run_id)}</td><td class="mono">${clock(j.created)}</td>
+        <td>${esc(j.backend || j.target)}</td><td class="num">${j.qubits ?? "–"}</td>
+        <td>${j.status === "DONE" ? `<span class="ok">done</span>` : j.status === "ERROR" ? `<span class="bad" title="${esc(j.error || "")}">error</span>` : `<span class="spin"></span>${esc(j.status.toLowerCase())}`}</td>
+        <td class="num">${pc(m.valid_fraction)}</td><td class="num">${pc(m.optimum_probability)}</td>
+        <td>${m.found_optimum == null ? "–" : m.found_optimum ? "<span class='ok'>yes</span>" : "no"}</td>
+        <td class="num">${j.transpiled ? j.transpiled.depth : j.logical_depth ?? "–"}</td></tr>`;
+    }).join("") + "</table>" : `<div class="hint" style="margin:0">No runs yet. Start with a noisy IBM model — it needs no account.</div>`;
+  document.querySelectorAll("#qJobs tr.click").forEach((tr) => (tr.onclick = () => { qSelected = tr.dataset.id; renderJobs(); }));
+  const sel = qJobs.find((j) => j.run_id === qSelected) || qJobs[0];
+  if (sel) renderJobDetail(sel);
+}
+
+function sampleChart(existing, canvas, samples) {
+  const colors = samples.map((s) => (s.optimal ? "#00A9E0" : s.valid ? "#00853E" : "#d9d9d6"));
+  const ch = existing || new Chart($(canvas), {
+    type: "bar", data: { labels: [], datasets: [{ label: "times measured", data: [], backgroundColor: [] }] },
+    options: { animation: false, responsive: true, maintainAspectRatio: false,
+      scales: { x: { ticks: { font: { family: "monospace", size: 9 }, maxRotation: 90, minRotation: 90, autoSkip: false } },
+                y: { beginAtZero: true, title: { display: true, text: "times measured" } } },
+      plugins: { legend: { display: false }, tooltip: { callbacks: { label: (ctx) => {
+        const s = ctx.chart.$samples[ctx.dataIndex];
+        return [`measured ${s.count}×`, `energy ${s.energy}`, s.valid ? `valid plan, cost ${s.cost}${s.optimal ? " (optimum)" : ""}` : "breaks a constraint"];
+      } } } } } });
+  ch.$samples = samples;
+  ch.data.labels = samples.map((s) => s.bits);
+  ch.data.datasets[0].data = samples.map((s) => s.count);
+  ch.data.datasets[0].backgroundColor = colors;
+  ch.update();
+  return ch;
+}
+
+function renderJobDetail(j) {
+  $("qDetailCard").style.display = "";
+  $("qDetailTitle").textContent = `Run ${j.run_id} · ${j.backend || j.target}`;
+  const sc = j.scenario || {};
+  $("qDetailSub").textContent = `${sc.drones} drones · ${j.qubits ?? "?"} qubits · ${j.shots} shots · ${j.status.toLowerCase()}`;
+  const I = j.ideal || {}, M = j.measured || {}, T = j.transpiled, U = j.usage || {};
+  const chip = (v, l) => `<div class="chip cmp"><b>${v}</b>${l}</div>`;
+  const vs = (a, b) => `${a} <small>vs ${b} ideal</small>`;
+  $("qDetailChips").innerHTML = [
+    chip(j.qubits ?? "–", "qubits"),
+    chip(T ? vs(T.depth, j.logical_depth) : j.logical_depth ?? "–", "circuit depth on target"),
+    chip(T ? vs(T.two_qubit_gates, j.logical_two_qubit_gates) : j.logical_two_qubit_gates ?? "–", "two-qubit gates"),
+    chip(M.valid_fraction != null ? vs(pc(M.valid_fraction), pc(I.valid_fraction)) : "–", "shots that are valid plans"),
+    chip(M.optimum_probability != null ? vs(pc(M.optimum_probability), pc(I.optimum_probability)) : "–", "probability of the optimum"),
+    chip(M.best_valid_cost != null ? `${fixed(M.best_valid_cost, 1)} <small>/ ${fixed(j.optimum_cost, 1)}</small>` : "–", "best plan found / optimum"),
+    chip(M.found_optimum == null ? "–" : M.found_optimum ? "yes" : "no", "found the optimum"),
+    chip(j.real_hardware ? (U.quantum_seconds != null ? `${fixed(U.quantum_seconds, 1)} s` : "–") : "local", "QPU time used"),
+  ].join("");
+  if (j.error) $("qDetailChips").innerHTML += `<div class="banner err" style="grid-column:1/-1;margin:0"><b>Error:</b> ${esc(j.error)}</div>`;
+  $("qMeasuredTitle").textContent = `Measured on ${j.backend || j.target}` + (j.real_hardware ? " (real QPU)" : "");
+  chQIdeal = sampleChart(chQIdeal, "chQIdeal", I.top_samples || []);
+  chQMeasured = sampleChart(chQMeasured, "chQMeasured", M.top_samples || []);
+  $("qSteps").innerHTML = (j.steps || []).map((s) => `<li><span class="t">${clock(s.t)}</span><span>${esc(s.text)}</span></li>`).join("") +
+    (j.status !== "DONE" && j.status !== "ERROR" ? `<li><span class="t"></span><span><span class="spin"></span>${esc(j.status.toLowerCase())}…</span></li>` : "");
+}
+
+/* =====================================================================================
+   EVALUATION  [US9]
+   ===================================================================================== */
+let chOps = null, chBCost = null, chBTime = null, evalTimer = null;
+$("evWindow").onchange = () => loadEval();
+
+async function loadEval() {
+  clearTimeout(evalTimer);
+  const win = $("evWindow").value;
+  $("evWin").textContent = win >= 60 ? `${win / 60} hour${win > 60 ? "s" : ""}` : `${win}`;
+  try { renderEval(await (await fetch(`/api/evaluation?window_min=${win}`)).json()); }
+  catch (e) { $("evTiles").innerHTML = `<div class="banner err" style="grid-column:1/-1;margin:0">${esc(e.message)}</div>`; }
+  if (document.querySelector("#tab-eval.active")) evalTimer = setTimeout(loadEval, 5000);
+}
+
+function renderEval(e) {
+  const k = e.kafka || {}, g = e.grpc || {}, o = e.operations || {};
+  const tile = (v, l, cls = "") => `<div class="chip"><b class="${cls}">${v}</b>${l}</div>`;
+  if (e.db !== "ok") { $("evTiles").innerHTML = `<div class="banner err" style="grid-column:1/-1;margin:0">Database ${esc(e.db)} ${esc(e.error || "")}</div>`; return; }
+  $("evTiles").innerHTML = [
+    tile(k.p95_ms != null ? `${fixed(k.p95_ms, 1)} ms` : "–", `Kafka edge→cloud p95 (p50 ${fixed(k.p50_ms, 1)})`),
+    tile(g.p95_ms != null ? `${fixed(g.p95_ms, 1)} ms` : "–", `gRPC command round trip p95 (p50 ${fixed(g.p50_ms, 1)})`, "g"),
+    tile(g.booking_p50_ms != null ? `${fixed(g.booking_p50_ms, 0)} ms` : "–", "booking accept round trip p50", "g"),
+    tile(o.landings ?? "–", `landings on assigned slots (${o.landings_per_hour ?? "–"}/h)`),
+    tile(o.landed_on_time_pct != null ? `${fixed(o.landed_on_time_pct, 1)}%` : "–", "landed inside the slot window"),
+    tile(o.reroutes ?? "–", "re-routes (dynamic)"),
+    tile(o.bookings_cancelled ?? "–", "bookings cancelled by blocked pads"),
+    tile(o.missed ?? "–", "slots missed"),
+  ].join("");
+  const plans = e.plans || [];
+  $("evPlans").innerHTML = plans.length ? `<table class="tbl"><tr><th>Solver</th><th class="num">Plans</th><th class="num">Drones routed</th>
+      <th class="num">Avg time</th><th class="num">Avg qubits</th><th class="num">Fallbacks</th></tr>` +
+    plans.map((p) => `<tr><td>${tag(p.solver)}</td><td class="num">${p.plans}</td><td class="num">${p.drones_routed}</td>
+      <td class="num">${fixed(p.avg_runtime_s, 2)} s</td><td class="num">${p.avg_qubits ?? "–"}</td><td class="num">${p.fallbacks}</td></tr>`).join("") + "</table>"
+    : `<div class="hint" style="margin:0">No plans in this window yet.</div>`;
+  const totalPlans = plans.reduce((a, p) => a + p.plans, 0), q = plans.find((p) => p.solver === "qaoa");
+  $("evFallbacks").innerHTML = totalPlans ? `Quantum (QAOA) produced ${q ? fixed((100 * q.plans) / totalPlans) : 0}% of the live plans.` +
+    ((e.fallback_reasons || []).length ? ` Fallback reasons: ${(e.fallback_reasons).map((f) => `${esc(f.reason)} (${f.count})`).join("; ")}.` : "") : "";
+  const pm = e.per_minute || [];
+  if (!chOps) chOps = new Chart($("chOps"), { type: "bar", data: { labels: [], datasets: [
+      { label: "routes", data: [], backgroundColor: "#0891b2" }, { label: "re-routes", data: [], backgroundColor: "#ea580c" },
+      { label: "landings", data: [], backgroundColor: "#16a34a" }] },
+    options: { animation: false, responsive: true, maintainAspectRatio: false, scales: { y: { beginAtZero: true, ticks: { precision: 0 } } },
+      plugins: { legend: { labels: { boxWidth: 12, font: { size: 11 } } } } } });
+  chOps.data.labels = pm.map((r) => clock(r.t).slice(0, 5));
+  chOps.data.datasets[0].data = pm.map((r) => r.routes);
+  chOps.data.datasets[1].data = pm.map((r) => r.reroutes);
+  chOps.data.datasets[2].data = pm.map((r) => r.landings);
+  chOps.update();
+  renderBenchmark(e.benchmark || {});
+}
+
+$("bRun").onclick = async () => {
+  $("bRun").disabled = true;
+  try {
+    const r = await fetch("/api/evaluation/benchmark", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ trials: +$("bTrials").value || 2, scenario: $("bScenario").value }) });
+    renderBenchmark(await r.json());
+    loadEval();
+  } finally { $("bRun").disabled = false; }
+};
+
+function renderBenchmark(b) {
+  if (b.status === "running") { $("bStatus").innerHTML = `<span class="spin"></span>Running… ${b.done}/${b.total} problems solved by every solver`; return; }
+  if (b.status === "error") { $("bStatus").innerHTML = `<span class="bad">${esc(b.error)}</span>`; return; }
+  if (b.status !== "done") { $("bStatus").textContent = "Not run yet."; return; }
+  $("bStatus").textContent = `Finished ${clock(b.finished)} · ${b.trials} trial(s) per size · ${b.scenario} scenario`;
+  const rows = b.summary || [], sizes = [...new Set(rows.map((r) => r.drones))];
+  const solvers = ["genetic", "qaoa", "qubo_optimum"], names = { genetic: "Genetic", qaoa: "QAOA", qubo_optimum: "Exact optimum", greedy: "Greedy" };
+  const colors = { genetic: "#16a34a", qaoa: "#9333ea", qubo_optimum: "#ca8a04", greedy: "#475569" };
+  const val = (n, s, key) => rows.find((r) => r.drones === n && r.solver === s)?.[key] ?? null;
+  const mk = (id, type, logY) => new Chart($(id), { type, data: { labels: [], datasets: [] },
+    options: { animation: false, responsive: true, maintainAspectRatio: false, scales: { x: { title: { display: true, text: "drones" } },
+      y: logY ? { type: "logarithmic" } : { beginAtZero: true } }, plugins: { legend: { labels: { boxWidth: 12, font: { size: 11 } } } } } });
+  chBCost = chBCost || mk("chBCost", "bar", false);
+  chBTime = chBTime || mk("chBTime", "line", true);
+  chBCost.data.labels = sizes; chBTime.data.labels = sizes;
+  chBCost.data.datasets = solvers.map((s) => ({ label: names[s], data: sizes.map((n) => val(n, s, "vs_greedy_pct")), backgroundColor: colors[s] }));
+  chBTime.data.datasets = ["greedy", ...solvers].map((s) => ({ label: names[s], data: sizes.map((n) => val(n, s, "runtime_s")),
+    borderColor: colors[s], backgroundColor: colors[s], spanGaps: false, pointRadius: 3 }));
+  chBCost.update(); chBTime.update();
+  $("bTable").innerHTML = `<table class="tbl"><tr><th class="num">Drones</th><th>Solver</th><th class="num">Valid</th><th class="num">vs greedy</th>
+      <th class="num">Time</th><th class="num">Qubits</th><th>Hit optimum</th><th>Note</th></tr>` +
+    rows.map((r) => `<tr><td class="num">${r.drones}</td><td>${esc(names[r.solver] || r.solver)}</td><td class="num">${r.valid}/${r.runs}</td>
+      <td class="num">${r.vs_greedy_pct != null ? (r.vs_greedy_pct > 0 ? "+" : "") + fixed(r.vs_greedy_pct, 2) + "%" : "–"}</td>
+      <td class="num">${r.runtime_s != null ? fixed(r.runtime_s, 3) + " s" : "–"}</td><td class="num">${r.qubits ?? "–"}</td>
+      <td>${r.hit_optimum ?? "–"}</td><td class="wrap muted">${esc(r.note || "")}</td></tr>`).join("") + "</table>";
 }

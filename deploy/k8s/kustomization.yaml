@@ -12,5 +12,6 @@ resources:
   - postgres.yaml
   - kafka.yaml
   - fleet-state-manager.yaml
+  - route-service.yaml
   - simulators.yaml
   - control-center.yaml

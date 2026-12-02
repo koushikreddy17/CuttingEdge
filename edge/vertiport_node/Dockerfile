@@ -1,6 +1,6 @@
 # Simulated vertiports  —  edge node  [US3]
 # Build from the repo root:
-#   docker build -f edge/vertiport_node/Dockerfile -t aeroquanta/vertiport-sim:0.3.0 .
+#   docker build -f edge/vertiport_node/Dockerfile -t aeroquanta/vertiport-sim:0.4.0 .
 FROM python:3.12-slim
 
 ENV PYTHONUNBUFFERED=1 \

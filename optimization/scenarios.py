@@ -58,14 +58,24 @@ def synthetic(n_drones: int, seed: int = 0, horizon_s: int = 1200, busy_fraction
     return Problem(drones, vertiports, slots, t0, config or ModelConfig())
 
 
+# Live traffic: a drone's destination is its mission, so landing elsewhere must be worth it.
+# A 15-minute penalty means a normal drone is only diverted when its own vertiport has no slot,
+# while an emergency (priority 5) or low-battery (3) drone still goes to the nearest free pad.
+# (The synthetic lab scenarios keep the 2-minute default, so their results stay comparable.)
+LIVE_CONFIG = ModelConfig(divert_penalty_s=900.0)
+
+
 def from_database(conn, horizon_s: int = 1200, active_within_s: int = 30, max_drones: int | None = None,
-                  config: ModelConfig | None = None) -> Problem:
+                  config: ModelConfig | None = None, drone_ids: set[str] | None = None,
+                  exclude_slot_ids: set[str] | None = None) -> Problem:
     """Snapshot of the live system.
 
     Drones: fleet_state rows updated in the last `active_within_s` seconds (LANDED excluded).
     Slots:  AVAILABLE rows of vertiport_slots, which cover the next 5 minutes. Beyond that
             nothing is published yet, so windows up to `horizon_s` are assumed free for pads
             that are not currently BLOCKED.
+    drone_ids:        only these drones (the route service re-plans a few at a time)  [US8]
+    exclude_slot_ids: slots already dispatched but not yet confirmed by the vertiport  [US8]
     """
     t0 = conn.execute("SELECT extract(epoch FROM now())").fetchone()[0]
     t0 = float(t0)
@@ -76,6 +86,8 @@ def from_database(conn, horizon_s: int = 1200, active_within_s: int = 30, max_dr
            ORDER BY drone_id""", (active_within_s,)).fetchall()
     drones = [Drone(r[0], r[1], r[2], r[3] or 0.0, r[4] if r[4] is not None else 100.0, r[5],
                     _priority(r[4] or 100.0, r[6] or ""), r[6] or "") for r in rows]
+    if drone_ids is not None:
+        drones = [d for d in drones if d.id in drone_ids]
     if max_drones:
         drones = sorted(drones, key=lambda d: (-d.priority, d.id))[:max_drones]
 
@@ -102,6 +114,9 @@ def from_database(conn, horizon_s: int = 1200, active_within_s: int = 30, max_dr
                 state = known.get((vid, pad_id, start))
                 if state is None:   # not published: assume free beyond the published horizon
                     state = "AVAILABLE" if start > last_published.get(vid, 0) and pad_state != "BLOCKED" else "UNKNOWN"
+                slot_id = f"{vid}-{pad_id}-{start}"
+                if exclude_slot_ids and slot_id in exclude_slot_ids:
+                    continue
                 if state == "AVAILABLE" and start + SLOT_SECONDS > t0:
-                    slots.append(Slot(f"{vid}-{pad_id}-{start}", vid, pad_id, start - t0, start + SLOT_SECONDS - t0))
-    return Problem(drones, vertiports, slots, t0, config or ModelConfig())
+                    slots.append(Slot(slot_id, vid, pad_id, start - t0, start + SLOT_SECONDS - t0))
+    return Problem(drones, vertiports, slots, t0, config or LIVE_CONFIG)

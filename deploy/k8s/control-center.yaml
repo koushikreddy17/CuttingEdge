@@ -1,5 +1,6 @@
 # Control Center  —  operator UI, cloud tier. Open http://localhost:30080
-# Reads the live tables in PostgreSQL and runs the optimizer for "Plan now" and the lab.
+# Reads the live tables in PostgreSQL, runs the optimizer for "Plan now" and the lab, talks to the
+# route service over gRPC and submits QAOA runs to IBM Quantum (Quantum hardware tab).
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -16,10 +17,16 @@ spec:
       enableServiceLinks: false
       containers:
         - name: control-center
-          image: aeroquanta/control-center:0.3.0
+          image: aeroquanta/control-center:0.4.0
           imagePullPolicy: IfNotPresent
           ports:
             - containerPort: 8000
+          envFrom:
+            - configMapRef: {name: aeroquanta-config}      # ROUTE_SERVICE_ADDR
+            # IBM Quantum API key for real QPUs. Optional: without the secret the dashboard runs
+            # the ideal simulator and the noisy IBM device models only. Create it with
+            #   kubectl -n aeroquanta create secret generic ibm-quantum --from-literal=IBM_QUANTUM_TOKEN=<key>
+            - secretRef: {name: ibm-quantum, optional: true}
           env:
             - name: PG_DSN
               valueFrom:
@@ -29,8 +36,8 @@ spec:
             periodSeconds: 10
             timeoutSeconds: 5
           resources:
-            requests: {cpu: 100m, memory: 192Mi}
-            limits: {cpu: "1", memory: 768Mi}     # QAOA simulation in "Plan now" / the lab
+            requests: {cpu: 100m, memory: 256Mi}
+            limits: {cpu: "1", memory: 1536Mi}    # QAOA simulation in "Plan now", the lab, noisy device models
 ---
 apiVersion: v1
 kind: Service

@@ -94,6 +94,9 @@ class Problem:
     slots: list[Slot]                    # AVAILABLE slots only
     t0_epoch: float                      # wall-clock time of t = 0
     config: ModelConfig = field(default_factory=ModelConfig)
+    # [US8] routes already dispatched to other drones (not re-planned now). New options must
+    # keep their separation from these and may not use their slots. Add with commit_route().
+    committed: list[Option] = field(default_factory=list)
 
     def __post_init__(self):
         lats = [d.lat for d in self.drones] + [v.lat for v in self.vertiports.values()]
@@ -114,6 +117,27 @@ class Problem:
         """Local flat coordinates in metres (fine at city scale)."""
         k = math.pi / 180 * R_EARTH_M
         return ((lon - self._lon0) * k * math.cos(math.radians(self._lat0)), (lat - self._lat0) * k)
+
+    def commit_route(self, drone_id: str, lat: float, lon: float, vertiport_id: str, pad_id: str,
+                     slot_id: str, layer: int, depart_s: float, arrive_s: float,
+                     window_start_s: float, window_end_s: float) -> Option:
+        """Register a route that is already flying (dispatched earlier) as an obstacle  [US8].
+        Times are seconds after t0; lat/lon is the drone's position now. Call before options()."""
+        vp = self.vertiports[vertiport_id]
+        o = Option(-1 - len(self.committed), drone_id, Slot(slot_id, vertiport_id, pad_id, window_start_s, window_end_s),
+                   layer, max(0.0, depart_s), max(0.0, arrive_s), haversine_m(lat, lon, vp.lat, vp.lon), 0.0, 0.0,
+                   self.xy(lat, lon), self.xy(vp.lat, vp.lon))
+        self.committed.append(o)
+        self._options.clear()
+        return o
+
+    def _clear_of_committed(self, o: Option) -> bool:
+        for c in self.committed:
+            if c.slot.slot_id == o.slot.slot_id:
+                return False
+            if c.layer == o.layer and min_separation(o, c) < self.config.separation_m:
+                return False
+        return True
 
     # ---- candidate options --------------------------------------------------------
     def options(self, drone_id: str) -> list[Option]:
@@ -143,8 +167,11 @@ class Problem:
                     continue
                 for layer in range(len(cfg.layers_m)):
                     cost = d.priority * arrive + divert + cfg.layer_penalty_s * layer
-                    out.append(Option(self._next_index, d.id, slot, layer, wait, arrive, dist,
-                                      battery, cost, self.xy(d.lat, d.lon), self.xy(vp.lat, vp.lon)))
+                    o = Option(self._next_index, d.id, slot, layer, wait, arrive, dist,
+                               battery, cost, self.xy(d.lat, d.lon), self.xy(vp.lat, vp.lon))
+                    if self.committed and not self._clear_of_committed(o):
+                        continue                            # clashes with a route already flying
+                    out.append(o)
                     self._next_index += 1
         return out
 
@@ -272,4 +299,10 @@ def validate(problem: Problem, solution: Solution) -> list[str]:
         for db, b in chosen[i + 1:]:
             if a.layer == b.layer and (sep := min_separation(a, b)) < cfg.separation_m:
                 errors.append(f"{da} and {db}: {sep:.0f} m apart at {cfg.layers_m[a.layer]:.0f} m altitude")
+        for c in problem.committed:                       # [US8] routes already flying
+            if c.slot.slot_id == a.slot.slot_id:
+                errors.append(f"{da}: slot {a.slot.slot_id} already dispatched to {c.drone_id}")
+            elif c.layer == a.layer and (sep := min_separation(a, c)) < cfg.separation_m:
+                errors.append(f"{da} and {c.drone_id} (dispatched): {sep:.0f} m apart at "
+                              f"{cfg.layers_m[a.layer]:.0f} m altitude")
     return errors

@@ -1,0 +1,160 @@
+// AeroQuanta command & control over gRPC  [US7]
+//
+// Kafka carries the high-volume stream edge -> cloud (telemetry, events, vertiport status).
+// gRPC carries the low-latency decisions cloud -> edge and their acknowledgements:
+//
+//   drone node     --SubscribeCommands-->   RouteService   (server stream of RouteCommand)
+//   drone node     --AckCommand-------->    RouteService   (received / completed / missed)
+//   vertiport node --SubscribeBookings-->   RouteService   (server stream of SlotBooking)
+//   vertiport node --ReportBooking------>   RouteService   (accepted / rejected / cancelled / completed)
+//   Control Center --GetStatus / Replan / SetAutoReplan--> RouteService
+//
+// Regenerate the Python code after editing:  ./proto/generate.sh
+
+syntax = "proto3";
+
+package aeroquanta.v1;
+
+service RouteService {
+  // Drone edge node: one stream per simulator process, for all the drones it runs.
+  rpc SubscribeCommands (DroneSubscription) returns (stream RouteCommand);
+  rpc AckCommand (CommandAck) returns (AckReply);
+
+  // Vertiport edge node: one stream for the vertiports it runs.
+  rpc SubscribeBookings (VertiportSubscription) returns (stream SlotBooking);
+  rpc ReportBooking (BookingUpdate) returns (AckReply);
+
+  // Control Center (operator).
+  rpc GetStatus (StatusRequest) returns (ServiceStatus);
+  rpc Replan (ReplanRequest) returns (ReplanReply);
+  rpc SetAutoReplan (AutoReplanRequest) returns (ServiceStatus);
+}
+
+// ---- drones -----------------------------------------------------------------------------
+
+message DroneSubscription {
+  string node_id = 1;                // e.g. the pod name "drone-sim-0"
+  repeated string drone_ids = 2;     // drones this node flies
+}
+
+message RouteCommand {
+  enum Kind {
+    KIND_UNSPECIFIED = 0;
+    ROUTE = 1;                       // fly to this slot (first assignment)
+    REROUTE = 2;                     // replaces the previous assignment
+  }
+  string command_id = 1;
+  Kind kind = 2;
+  string drone_id = 3;
+  string vertiport_id = 4;
+  string pad_id = 5;
+  string slot_id = 6;
+  double altitude_m = 7;             // altitude layer to fly at
+  double depart_at = 8;              // epoch seconds: hold at the current position until then
+  double arrive_at = 9;              // planned touchdown (inside the slot window)
+  double window_start = 10;
+  double window_end = 11;
+  double target_lat = 12;
+  double target_lon = 13;
+  string reason = 14;                // why this (re)route was issued
+  string solver = 15;                // qaoa / genetic / greedy
+  double sent_at = 16;               // epoch seconds, set by the server (round-trip timing)
+}
+
+message CommandAck {
+  enum Status {
+    STATUS_UNSPECIFIED = 0;
+    RECEIVED = 1;                    // command accepted by the drone
+    COMPLETED = 2;                   // landed on the assigned slot
+    MISSED = 3;                      // could not make the window
+  }
+  string command_id = 1;
+  string drone_id = 2;
+  Status status = 3;
+  double received_at = 4;            // epoch seconds on the drone
+  string detail = 5;
+}
+
+// ---- vertiports ---------------------------------------------------------------------------
+
+message VertiportSubscription {
+  string node_id = 1;
+  repeated string vertiport_ids = 2;
+}
+
+message SlotBooking {
+  enum Kind {
+    KIND_UNSPECIFIED = 0;
+    BOOK = 1;
+    CANCEL = 2;                      // the cloud released this slot (drone re-routed)
+  }
+  string booking_id = 1;
+  Kind kind = 2;
+  string vertiport_id = 3;
+  string pad_id = 4;
+  string slot_id = 5;
+  string drone_id = 6;
+  double window_start = 7;
+  double window_end = 8;
+  double arrive_at = 9;
+  double sent_at = 10;
+}
+
+message BookingUpdate {
+  enum Status {
+    STATUS_UNSPECIFIED = 0;
+    ACCEPTED = 1;
+    REJECTED = 2;                    // slot no longer free (blocked / taken)
+    CANCELLED = 3;                   // pad blocked after the booking was accepted
+    COMPLETED = 4;                   // the drone landed
+  }
+  string booking_id = 1;
+  string vertiport_id = 2;
+  string slot_id = 3;
+  string drone_id = 4;
+  Status status = 5;
+  string reason = 6;
+  double reported_at = 7;
+}
+
+// ---- operator -----------------------------------------------------------------------------
+
+message AckReply {
+  bool ok = 1;
+  string message = 2;
+}
+
+message StatusRequest {}
+
+message ServiceStatus {
+  bool auto_replan = 1;
+  int32 drone_nodes = 2;             // connected drone simulator streams
+  int32 drones_reachable = 3;        // drones with an open command stream
+  int32 vertiport_nodes = 4;
+  int32 commands_sent = 5;
+  int32 commands_acked = 6;
+  int32 bookings_sent = 7;
+  int32 bookings_rejected = 8;
+  int32 plans_run = 9;
+  double rtt_p50_ms = 10;            // command sent -> RECEIVED ack, recent window
+  double rtt_p95_ms = 11;
+  string last_plan_json = 12;        // summary of the last plan (solver, qubits, fallback)
+  double server_time = 13;
+  int32 plan_batch = 14;
+  double replan_interval_s = 15;
+}
+
+message ReplanRequest {
+  bool all_active = 1;               // true: re-plan every flying drone, not only the ones that need it
+  string reason = 2;
+}
+
+message ReplanReply {
+  bool ok = 1;
+  string message = 2;
+  string plan_json = 3;
+}
+
+message AutoReplanRequest {
+  bool enabled = 1;
+}

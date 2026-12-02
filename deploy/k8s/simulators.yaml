@@ -24,7 +24,7 @@ spec:
       terminationGracePeriodSeconds: 15
       containers:
         - name: drone-sim
-          image: aeroquanta/drone-sim:0.3.0
+          image: aeroquanta/drone-sim:0.4.0
           imagePullPolicy: IfNotPresent
           args: ["--drones", "10", "--first-id", "auto"]
           envFrom:
@@ -63,7 +63,7 @@ spec:
       terminationGracePeriodSeconds: 15
       containers:
         - name: vertiport-sim
-          image: aeroquanta/vertiport-sim:0.3.0
+          image: aeroquanta/vertiport-sim:0.4.0
           imagePullPolicy: IfNotPresent
           envFrom:
             - configMapRef: {name: aeroquanta-config}

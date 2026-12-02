@@ -1,0 +1,56 @@
+# Route & Schedule Service  —  cloud tier  [US7 gRPC command & control, US8 dynamic re-routing]
+# Plans routes and landing slots for the drones (hybrid optimizer: QAOA when it fits, classical
+# fallback) and sends them over gRPC: route commands to the drone nodes, slot bookings to the
+# vertiport nodes. Re-plans automatically when a booking is cancelled (pad blocked), a drone
+# misses its window or declares an emergency. One replica: it owns the command streams.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: route-service
+  labels: {app: route-service, tier: cloud}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app: route-service}
+  template:
+    metadata:
+      labels: {app: route-service, tier: cloud}
+    spec:
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 10
+      containers:
+        - name: route-service
+          image: aeroquanta/route-service:0.4.0
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 50051
+              name: grpc
+          envFrom:
+            - configMapRef: {name: aeroquanta-config}
+          env:
+            - name: PG_DSN
+              valueFrom:
+                secretKeyRef: {name: postgres-credentials, key: PG_DSN}
+          readinessProbe:
+            tcpSocket: {port: 50051}
+            periodSeconds: 5
+          resources:
+            requests: {cpu: 100m, memory: 192Mi}
+            limits: {cpu: "1", memory: 768Mi}     # QAOA simulation (up to 18 qubits) in the live loop
+---
+# In-cluster address used by the simulators and the Control Center: route-service:50051.
+# The NodePort (localhost:30051) lets a simulator or grpcurl on your Mac reach it too.
+apiVersion: v1
+kind: Service
+metadata:
+  name: route-service
+  labels: {app: route-service, tier: cloud}
+spec:
+  type: NodePort
+  selector: {app: route-service}
+  ports:
+    - name: grpc
+      port: 50051
+      targetPort: 50051
+      nodePort: 30051

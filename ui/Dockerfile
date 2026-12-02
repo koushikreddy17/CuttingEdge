@@ -1,6 +1,6 @@
 # AeroQuanta Control Center  —  operator UI (cloud tier)
 # Build from the repo root:
-#   docker build -f ui/Dockerfile -t aeroquanta/control-center:0.3.0 .
+#   docker build -f ui/Dockerfile -t aeroquanta/control-center:0.4.0 .
 FROM python:3.12-slim
 
 ENV PYTHONUNBUFFERED=1 \

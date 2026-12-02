@@ -1,4 +1,4 @@
-# Runtime packages for the Control Center image (UI + optimizer for "Plan now" and the lab).
+# Runtime packages for the Control Center image (UI + optimizer for "Plan now", the lab and the evaluation).
 fastapi>=0.110
 uvicorn>=0.29
 psycopg[binary]>=3.1
@@ -6,3 +6,8 @@ numpy>=1.26
 scipy>=1.11
 qiskit>=1.2
 qiskit-aer>=0.15
+# [US7] operator commands to the route service over gRPC
+grpcio>=1.86
+protobuf>=7.35
+# real quantum hardware: IBM Quantum Platform (Qiskit Runtime) and its noisy device models
+qiskit-ibm-runtime>=0.40

@@ -2,3 +2,6 @@
 confluent-kafka>=2.3
 jsonschema>=4.20
 rfc3339-validator>=0.1.4
+# [US7] route commands and slot bookings over gRPC (generated code in common/rpc needs these versions)
+grpcio>=1.86
+protobuf>=7.35

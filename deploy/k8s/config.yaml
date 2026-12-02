@@ -8,6 +8,14 @@ data:
   TOPIC_TELEMETRY: "drone.telemetry"
   TOPIC_EVENTS: "drone.events"
   TOPIC_VERTIPORT: "vertiport.status"
+  # [US7] gRPC route service: the simulators connect to it (managed mode), the Control Center calls it
+  ROUTE_SERVICE_ADDR: "route-service:50051"
+  # [US8] dynamic re-routing settings, read by the route service
+  AUTO_REPLAN: "1"
+  REPLAN_INTERVAL_S: "3"
+  PLAN_BATCH: "4"            # drones per optimizer run: 4 x 3 options = 12 qubits, so QAOA runs live
+  QUANTUM_TIMEOUT_S: "10"
+  MAX_QUBITS: "18"
 ---
 # Development credentials only. Change them before running anywhere shared.
 apiVersion: v1

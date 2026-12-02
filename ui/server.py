@@ -8,6 +8,14 @@ tables and the optimizer:
     POST /api/plan    run an optimizer on the live fleet ("compare" runs all three)
     GET  /api/plan    the last plan
     POST /api/lab     synthetic scenario: greedy vs genetic vs QAOA vs exact optimum
+    GET  /api/routing           route service status over gRPC + dispatched routes  [US7, US8]
+    POST /api/routing/replan    re-plan now (all flying drones, or only those that need it)
+    POST /api/routing/auto      automatic re-routing on / off
+    GET  /api/quantum/status    IBM Quantum configuration and available QPUs
+    POST /api/quantum/run       sample a lab scenario on Aer / a noisy IBM model / a real IBM QPU
+    GET  /api/quantum/jobs      runs and their results
+    GET  /api/evaluation        live KPIs (Kafka vs gRPC latency, landings, re-routes, solvers)  [US9]
+    POST /api/evaluation/benchmark   quantum vs classical benchmark (background)
 
 Run from the repo root:
     python -m ui.server                  # http://localhost:8000, database from PG_DSN
@@ -36,12 +44,24 @@ from optimization.problem import Problem, Solution, closest_approach, validate
 from optimization.quantum.qaoa import QuantumSolveError, solve_qaoa
 from optimization.quantum.qubo import brute_force, build_qubo
 from optimization.scenarios import from_database, synthetic
+from ui import evaluation, quantum_jobs, routing_client
 
 STATIC = Path(__file__).resolve().parent / "static"
 MAX_QUBITS = 18
 
 app = FastAPI(title="AeroQuanta Control Center", docs_url="/api/docs")
 app.mount("/static", StaticFiles(directory=STATIC), name="static")
+
+
+@app.middleware("http")
+async def revalidate_page_and_scripts(request, call_next):
+    """Browsers must re-check the page and our own JS/CSS on every load, so an updated
+    image is picked up by a normal refresh (bundled libraries may still be cached)."""
+    response = await call_next(request)
+    path = request.url.path
+    if path == "/" or (path.startswith("/static/") and not path.startswith("/static/vendor/")):
+        response.headers["Cache-Control"] = "no-cache"
+    return response
 _last_plan: dict | None = None
 _plan_lock = threading.Lock()
 
@@ -92,11 +112,38 @@ def state():
                               "latency_p50_ms": round(p50, 1) if p50 is not None else None,
                               "latency_p95_ms": round(p95, 1) if p95 is not None else None,
                               "events_5min": ev5}
+            out["routes"] = dispatched_routes(conn)
     except psycopg.errors.UndefinedTable:
         out["db"] = "waiting"          # Fleet State Manager has not created its tables yet
     except psycopg.OperationalError as e:
         out["db"] = "unavailable"
         out["db_error"] = str(e).strip().splitlines()[0]
+    return out
+
+
+def dispatched_routes(conn) -> list[dict]:
+    """Routes the route service sent over gRPC and the drones are flying now  [US7]."""
+    try:
+        rows = conn.execute(
+            """SELECT DISTINCT ON (a.drone_id) a.drone_id, a.kind, a.vertiport_id, a.pad_id, a.slot_id, a.altitude_m,
+                      a.layer, extract(epoch FROM a.depart_at)::float, extract(epoch FROM a.arrive_at)::float,
+                      extract(epoch FROM a.window_start)::float, a.status, a.booking_status, a.solver, a.reason,
+                      a.rtt_ms, f.lat, f.lon
+               FROM route_assignments a JOIN fleet_state f ON f.drone_id = a.drone_id
+               WHERE a.status IN ('SENT', 'RECEIVED') AND a.window_end > now() - interval '20 seconds'
+                 AND f.updated_at > now() - interval '60 seconds'
+               ORDER BY a.drone_id, a.sent_at DESC""").fetchall()
+    except psycopg.errors.UndefinedTable:
+        return []
+    keys = ("drone_id", "kind", "vertiport_id", "pad_id", "slot_id", "altitude_m", "layer", "depart_at", "arrive_at",
+            "window_start", "status", "booking_status", "solver", "reason", "rtt_ms", "lat", "lon")
+    out = []
+    for r in rows:
+        d = dict(zip(keys, r))
+        site = SITES.get(d["vertiport_id"])
+        if site:
+            d["target_lat"], d["target_lon"] = site[0], site[1]
+            out.append(d)
     return out
 
 
@@ -221,6 +268,122 @@ def lab(req: LabRequest):
         "free_slots": len(problem.slots), "layers_m": list(problem.config.layers_m),
         "separation_m": problem.config.separation_m, "qubo": qubo, "plans": plans,
     }
+
+
+# ---- route service (gRPC)  [US7, US8] ---------------------------------------------------------
+
+@app.get("/api/routing")
+def routing():
+    out = routing_client.status()
+    out["plans"], out["assignments"] = [], []
+    try:
+        with db() as conn:
+            out["plans"] = [dict(zip(("plan_id", "created", "trigger", "solver", "drones", "assigned", "qubits",
+                                      "fallback_reason", "runtime_s", "total_cost", "valid"), r))
+                            for r in conn.execute(
+                """SELECT plan_id, extract(epoch FROM created_at)::float, trigger, solver, drones, assigned, qubits,
+                          fallback_reason, runtime_s, total_cost, valid
+                   FROM route_plans ORDER BY created_at DESC LIMIT 12""")]
+            out["assignments"] = [dict(zip(("drone_id", "kind", "vertiport_id", "pad_id", "altitude_m", "window_start",
+                                            "status", "booking_status", "booking_reason", "rtt_ms", "solver", "reason",
+                                            "sent_at"), r))
+                                  for r in conn.execute(
+                """SELECT drone_id, kind, vertiport_id, pad_id, altitude_m, extract(epoch FROM window_start)::float,
+                          status, booking_status, booking_reason, rtt_ms, solver, reason, extract(epoch FROM sent_at)::float
+                   FROM route_assignments ORDER BY sent_at DESC LIMIT 40""")]
+    except (psycopg.errors.UndefinedTable, psycopg.OperationalError):
+        pass
+    return out
+
+
+class ReplanRequest(BaseModel):
+    all_active: bool = False
+
+
+@app.post("/api/routing/replan")
+def routing_replan(req: ReplanRequest):
+    try:
+        return routing_client.replan(req.all_active)
+    except routing_client.grpc.RpcError as e:
+        raise HTTPException(503, f"route service unreachable: {routing_client.unavailable(e)['error']}")
+
+
+class AutoRequest(BaseModel):
+    enabled: bool
+
+
+@app.post("/api/routing/auto")
+def routing_auto(req: AutoRequest):
+    try:
+        return routing_client.set_auto(req.enabled)
+    except routing_client.grpc.RpcError as e:
+        raise HTTPException(503, f"route service unreachable: {routing_client.unavailable(e)['error']}")
+
+
+# ---- quantum hardware (IBM Quantum) ------------------------------------------------------------
+
+_ibm_status_cache: dict = {"t": 0.0, "value": None}
+
+
+@app.get("/api/quantum/status")
+def quantum_status(refresh: bool = False):
+    from optimization.quantum import ibm
+    if refresh or _ibm_status_cache["value"] is None or time.time() - _ibm_status_cache["t"] > 60:
+        _ibm_status_cache.update(t=time.time(), value=ibm.status())
+    return _ibm_status_cache["value"]
+
+
+class QuantumRunRequest(BaseModel):
+    drones: int = Field(3, ge=2, le=6)
+    busy: float = Field(0.7, ge=0, le=0.95)
+    seed: int = 1
+    clustered: bool = True
+    target: str = Field("fake:FakeFez", pattern=r"^(aer|fake:[A-Za-z]+|ibm(:[A-Za-z0-9_]+)?)$")
+    shots: int = Field(4096, ge=256, le=20000)
+
+
+@app.post("/api/quantum/run")
+def quantum_run(req: QuantumRunRequest):
+    try:
+        return quantum_jobs.start(req.drones, req.busy, req.seed, req.clustered, req.target, req.shots)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.get("/api/quantum/jobs")
+def quantum_list():
+    return {"jobs": quantum_jobs.list_jobs()}
+
+
+@app.get("/api/quantum/jobs/{run_id}")
+def quantum_job(run_id: str):
+    rec = quantum_jobs.get(run_id)
+    if rec is None:
+        raise HTTPException(404, "no such run")
+    return rec
+
+
+# ---- evaluation  [US9] -----------------------------------------------------------------------------
+
+@app.get("/api/evaluation")
+def evaluation_kpis(window_min: int = 30):
+    out = evaluation.kpis(max(1, min(240, window_min)))
+    out["benchmark"] = evaluation.benchmark_state()
+    return out
+
+
+class BenchmarkRequest(BaseModel):
+    sizes: list[int] = Field(default_factory=lambda: [2, 3, 4, 5, 6, 10, 25])
+    trials: int = Field(2, ge=1, le=5)
+    scenario: str = Field("clustered", pattern="^(clustered|spread)$")
+
+
+@app.post("/api/evaluation/benchmark")
+def evaluation_benchmark(req: BenchmarkRequest):
+    sizes = sorted({n for n in req.sizes if 1 <= n <= 60})
+    if not sizes:
+        raise HTTPException(422, "sizes must be between 1 and 60")
+    return evaluation.start_benchmark(sizes, req.trials, req.scenario)
 
 
 def main():

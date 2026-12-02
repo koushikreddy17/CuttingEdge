@@ -1,0 +1,43 @@
+{
+  "test": "closed_loop",
+  "started": "2026-12-01T19:10:33.277892+00:00",
+  "drones": 20,
+  "plans_run": 19,
+  "plans_by_solver": {
+    "qaoa": 19
+  },
+  "plans_with_fallback": 0,
+  "plans_invalid": 0,
+  "commands": {
+    "COMPLETED": 8,
+    "RECEIVED": 15,
+    "SUPERSEDED": 13
+  },
+  "command_kinds": {
+    "REROUTE": 13,
+    "ROUTE": 23
+  },
+  "bookings": {
+    "CANCELLED": 2,
+    "COMPLETED": 6,
+    "ACCEPTED": 28
+  },
+  "rtt_p50_ms": 6.17,
+  "rtt_p95_ms": 9.38,
+  "booking_rtt_p50_ms": 34.26,
+  "slots_reserved_for_routed_drones": 15,
+  "landings_completed": 8,
+  "landed_late": 0,
+  "bookings_cancelled_events": 2,
+  "reroutes": 13,
+  "emergency_reroutes": 11,
+  "separation_violations": [],
+  "checks": {
+    "drones routed and commands acknowledged": true,
+    "vertiports accepted bookings": true,
+    "drones landed on their slots": true,
+    "every plan valid": true,
+    "no separation violation between dispatched routes": true
+  },
+  "passed": true
+}

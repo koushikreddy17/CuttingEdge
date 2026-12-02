@@ -10,7 +10,7 @@
     "schema_version": { "const": 1 },
     "event_id":    { "type": "string", "description": "UUID, lets consumers ignore duplicates" },
     "source_id":   { "type": "string" },
-    "source_type": { "enum": ["DRONE", "VERTIPORT", "WEATHER", "NO_FLY_ZONE", "EMERGENCY_DETECTOR"] },
+    "source_type": { "enum": ["DRONE", "VERTIPORT", "WEATHER", "NO_FLY_ZONE", "EMERGENCY_DETECTOR", "ROUTE_SERVICE"] },
     "ts":          { "type": "string", "format": "date-time" },
     "event_type": {
       "enum": [
@@ -20,7 +20,7 @@
         "LANDING_ZONE_BLOCKED",
         "PAD_STATUS_CHANGED",
         "WEATHER_ALERT",
-        "NO_FLY_ZONE_UPDATE"
+        "NO_FLY_ZONE_UPDATE", "ROUTE_ASSIGNED", "REROUTED", "BOOKING_CANCELLED", "SLOT_MISSED"
       ]
     },
     "severity": { "enum": ["INFO", "WARNING", "CRITICAL"] },

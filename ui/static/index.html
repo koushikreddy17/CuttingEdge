@@ -20,12 +20,15 @@
       <span class="pill"><b id="pillVps">0</b> vertiports</span>
       <span class="pill"><b id="pillRate">0</b> msg/s</span>
       <span class="pill">p95 <b id="pillLat">–</b></span>
+      <span class="pill" id="pillGrpc" title="Route service (gRPC)"><i class="dot"></i><span>gRPC</span></span>
       <span class="pill clock" id="pillClock">--:--:--</span>
     </div>
   </div>
   <nav class="tabs">
     <button class="tab-btn active" data-tab="live">Live operations</button>
     <button class="tab-btn" data-tab="lab">Optimizer lab</button>
+    <button class="tab-btn" data-tab="quantum">Quantum hardware</button>
+    <button class="tab-btn" data-tab="eval">Evaluation</button>
   </nav>
 </header>
 
@@ -38,7 +41,8 @@
           <h2>Airspace · Denton, TX</h2>
           <div class="toggles">
             <label><input type="checkbox" id="tTrails" checked> Trails</label>
-            <label><input type="checkbox" id="tRoutes" checked> Planned routes</label>
+            <label><input type="checkbox" id="tDispatched" checked> Dispatched routes</label>
+            <label><input type="checkbox" id="tRoutes" checked> What-if plan</label>
             <label><input type="checkbox" id="tRings"> 150 m separation</label>
             <label><input type="checkbox" id="tLabels" checked> Labels</label>
           </div>
@@ -49,8 +53,24 @@
       </div>
 
       <aside class="side">
+        <div class="card rs-card">
+          <div class="card-head">
+            <h2>Route service · gRPC</h2>
+            <label class="switch" title="Automatic re-routing"><input type="checkbox" id="autoReplan"><span></span>Auto re-routing</label>
+          </div>
+          <div id="rsStatus" class="status inline"></div>
+          <div id="rsChips" class="chips rs-chips"></div>
+          <div id="rsLastPlan"></div>
+          <div class="form-row" style="margin-top:6px">
+            <button class="btn primary" id="rsReplanAll">Re-plan all &amp; dispatch</button>
+            <button class="btn" id="rsReplan">Plan pending drones</button>
+          </div>
+          <div id="rsReplanStatus" class="status"></div>
+          <div class="sub" style="margin-top:12px">Latest commands sent to drones</div>
+          <div class="tbl-wrap" id="rsTable"></div>
+        </div>
         <div class="card">
-          <div class="card-head"><h2>Plan routes &amp; slots</h2></div>
+          <div class="card-head"><h2>What-if planning</h2><span class="muted">compare solvers · not dispatched</span></div>
           <div class="form-row">
             <label>Solver
               <select id="planSolver">
@@ -81,7 +101,8 @@
         <div class="slot-legend">
           <span><i class="sw free"></i>Available</span><span><i class="sw res"></i>Reserved</span>
           <span><i class="sw blk"></i>Blocked</span><span><i class="sw unk"></i>Not yet published</span>
-          <span><i class="sw plan"></i>Planned by optimizer</span>
+          <span><i class="sw grpc"></i>Booked via gRPC</span>
+          <span><i class="sw plan"></i>What-if plan</span>
         </div>
       </div>
       <div id="slotBoard" class="slot-board"></div>
@@ -89,7 +110,7 @@
 
     <div class="metrics-grid">
       <div class="card"><div class="card-head"><h2>Message rate</h2><span class="muted">per second</span></div><div class="chart-box"><canvas id="chRate"></canvas></div></div>
-      <div class="card"><div class="card-head"><h2>Edge → cloud latency</h2><span class="muted">drone timestamp → stored, ms</span></div><div class="chart-box"><canvas id="chLat"></canvas></div></div>
+      <div class="card"><div class="card-head"><h2>Latency: Kafka vs gRPC</h2><span class="muted">Kafka: drone → stored · gRPC: command → drone ack, ms</span></div><div class="chart-box"><canvas id="chLat"></canvas></div></div>
     </div>
   </section>
 
@@ -141,6 +162,77 @@
         <div><div class="sub">Optimizer convergence (CVaR of sampled energies)</div><div class="chart-box"><canvas id="chConv"></canvas></div></div>
         <div><div class="sub">Measured answers · lowest energy left · <span class="k opt">exact optimum</span> <span class="k val">valid plan</span> <span class="k inv">breaks a constraint</span></div><div class="chart-box"><canvas id="chHist"></canvas></div></div>
       </div>
+    </div>
+  </section>
+
+  <!-- ======================= QUANTUM HARDWARE ======================= -->
+  <section id="tab-quantum" class="tab-panel">
+    <div class="q-grid">
+      <div class="card">
+        <div class="card-head"><h2>IBM Quantum connection</h2><button class="btn" id="qRefresh">Refresh</button></div>
+        <div id="qConn" class="status inline">Checking…</div>
+        <div id="qBackends"></div>
+      </div>
+      <div class="card">
+        <div class="card-head"><h2>Run QAOA on quantum hardware</h2></div>
+        <div class="form-row">
+          <label>Drones <input type="number" id="qN" value="3" min="2" max="6"></label>
+          <label>Pads taken (%) <input type="number" id="qBusy" value="70" min="0" max="95"></label>
+          <label>Seed <input type="number" id="qSeed" value="1"></label>
+          <label>Shots <input type="number" id="qShots" value="4096" min="256" max="20000" step="256"></label>
+          <label class="check"><input type="checkbox" id="qCluster" checked> Clustered</label>
+        </div>
+        <div class="form-row" style="margin-top:10px">
+          <label style="flex:1">Run on
+            <select id="qTarget"></select>
+          </label>
+          <button class="btn primary" id="qRun">Run</button>
+        </div>
+        <div class="hint">QAOA's angles are tuned on the Aer simulator (free), then the tuned circuit is sampled on the
+          target. Real IBM QPUs queue jobs (seconds to hours); the free Open Plan gives 10 QPU-minutes per 28 days and one
+          run uses a few seconds. Noisy models use real IBM calibration data and run here.</div>
+        <div id="qRunStatus" class="status"></div>
+      </div>
+    </div>
+    <div class="card">
+      <div class="card-head"><h2>Runs</h2><span class="muted">click a run for details</span></div>
+      <div class="tbl-scroll" id="qJobs"></div>
+    </div>
+    <div class="card" id="qDetailCard" style="display:none">
+      <div class="card-head"><h2 id="qDetailTitle">Run</h2><span class="muted" id="qDetailSub"></span></div>
+      <div id="qDetailChips" class="chips"></div>
+      <div class="metrics-grid">
+        <div><div class="sub">Ideal simulator (Aer) · lowest energy left · <span class="k opt">exact optimum</span> <span class="k val">valid plan</span> <span class="k inv">breaks a constraint</span></div><div class="chart-box"><canvas id="chQIdeal"></canvas></div></div>
+        <div><div class="sub" id="qMeasuredTitle">Measured on the target</div><div class="chart-box"><canvas id="chQMeasured"></canvas></div></div>
+      </div>
+      <div class="sub" style="margin-top:12px">Steps</div>
+      <ul id="qSteps" class="steps"></ul>
+    </div>
+  </section>
+
+  <!-- ======================= EVALUATION ======================= -->
+  <section id="tab-eval" class="tab-panel">
+    <div class="card">
+      <div class="card-head"><h2>Live system · last <span id="evWin">30</span> minutes</h2>
+        <label class="inline-sel">Window <select id="evWindow"><option value="15">15 min</option><option value="30" selected>30 min</option><option value="60">60 min</option><option value="240">4 h</option></select></label></div>
+      <div id="evTiles" class="chips eval-tiles"></div>
+      <div class="metrics-grid">
+        <div><div class="sub">Optimizer runs in the live loop</div><div id="evPlans"></div><div id="evFallbacks" class="hint"></div></div>
+        <div><div class="sub">Routes, re-routes and landings per minute</div><div class="chart-box"><canvas id="chOps"></canvas></div></div>
+      </div>
+    </div>
+    <div class="card">
+      <div class="card-head"><h2>Quantum vs classical benchmark</h2>
+        <div class="form-row"><label>Scenario <select id="bScenario"><option value="clustered">Clustered</option><option value="spread">Spread</option></select></label>
+          <label>Trials <input type="number" id="bTrials" value="2" min="1" max="5"></label>
+          <button class="btn primary" id="bRun">Run benchmark</button></div></div>
+      <div class="hint" style="margin-top:0">Fleets of 2–6 drones (6–18 qubits) run greedy, genetic, QAOA and the exact optimum; 10 and 25 drones show where QAOA is skipped and the classical solvers take over.</div>
+      <div id="bStatus" class="status"></div>
+      <div class="metrics-grid">
+        <div><div class="sub">Cost vs greedy (%) · lower is better</div><div class="chart-box"><canvas id="chBCost"></canvas></div></div>
+        <div><div class="sub">Solve time (s, log scale)</div><div class="chart-box"><canvas id="chBTime"></canvas></div></div>
+      </div>
+      <div class="tbl-scroll" id="bTable" style="margin-top:12px"></div>
     </div>
   </section>
 </main>

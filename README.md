@@ -34,7 +34,24 @@ Trello - Cutting Edge 4
 
 ## How it works
 
-Edge nodes (drones, vertiports, weather and no-fly-zone services) stream state to the cloud over Kafka. The cloud keeps fleet and airspace state, runs quantum (QAOA / annealing) and classical optimizers, and sends routing and slot decisions back over gRPC.
+```
+ drones / vertiports ──Kafka──► Fleet State Manager ──► PostgreSQL ◄── Control Center (dashboard)
+   (edge simulators)                                        │                │ gRPC (status, re-plan)
+          ▲                                                 ▼                ▼
+          └──────────── gRPC: route commands / slot bookings ◄── Route & Schedule Service
+                         (acks, accepted / cancelled / landed)    hybrid optimizer: QAOA (Qiskit Aer)
+                                                                  with classical fallback (genetic)
+                                                     IBM Quantum (real QPUs) ◄── Quantum hardware tab
+```
+
+Edge nodes stream their state to the cloud over **Kafka** (high volume, edge → cloud). The cloud keeps the fleet,
+vertiport and slot state in **PostgreSQL**. The **route & schedule service** finds drones that need a route, runs the
+**hybrid optimizer** for a few at a time (QAOA when the problem fits the qubit budget, the genetic algorithm otherwise)
+and sends the decisions back over **gRPC** (low latency, cloud → edge): a route command to the drone and a slot booking
+to the vertiport. Drones fly the command and report back; vertiports accept, reject or cancel bookings. When a pad is
+blocked, a drone misses its window or declares an emergency, the drone is **re-routed** automatically. Everything runs
+in Docker containers on **Kubernetes**; the **Control Center** shows it live, compares the solvers, runs QAOA on real
+**IBM quantum hardware** and reports the evaluation.
 
 ## Repository layout
 
@@ -43,13 +60,13 @@ common/          shared config, schema validation helpers, vertiport locations (
 schemas/         JSON message schemas (telemetry, events, vertiport status)
 edge/            drone_node (fake drone publisher), vertiport_node (fake vertiports), other_services
                  each service folder has its own Dockerfile
-cloud/           ingestion (Fleet State Manager), fleet_coordination, route_schedule
+cloud/           ingestion (Fleet State Manager), route_service (gRPC route & schedule service, re-routing)
 optimization/    route + slot optimizer: problem model, classical/ (greedy, genetic), quantum/ (QUBO, QAOA), hybrid fallback
-proto/           gRPC .proto definitions
+proto/           gRPC contract (aeroquanta.proto) + generate.sh; generated code lives in common/rpc/
 simulation/      traffic & scenario generator
 deploy/          docker-compose.yml (local dev), k8s/ (Kubernetes manifests), build-images.sh, docker/ (image requirements)
-ui/              Control Center: operator web UI (live map, slot board, quantum vs classical, optimizer lab)
-tests/           unit tests (incl. Dockerfile/manifest/UI API checks) + US1 / US2 end-to-end tests
+ui/              Control Center: live map + gRPC routing, optimizer lab, quantum hardware (IBM), evaluation
+tests/           unit tests (incl. Dockerfile/manifest/UI API checks), US1 / US2 end-to-end tests, closed-loop test
 evaluation/      benchmark results and plots
 ```
 
@@ -63,7 +80,7 @@ python3 -m venv .venv
 source .venv/bin/activate
 pip install --upgrade pip
 pip install -r requirements.txt
-python -m pytest            # 63 unit tests, no Kafka/DB needed (~20 s; includes small QAOA runs)
+python -m pytest            # 88 tests, no Kafka/IBM account needed (~30 s; one route-service test also uses PostgreSQL if it is running)
 ```
 
 > Run every command from the **repo root**, with the venv activated (`source .venv/bin/activate`).
@@ -170,11 +187,12 @@ Every service has its own Dockerfile and runs on Kubernetes, with Kafka and Post
 | `fleet-state-manager` | Deployment | cloud | `aeroquanta/fleet-state-manager` (`cloud/ingestion/Dockerfile`) | **yes**, up to 6 useful |
 | `drone-sim` | StatefulSet | edge | `aeroquanta/drone-sim` (`edge/drone_node/Dockerfile`) | **yes**, 10 drones per replica |
 | `vertiport-sim` | Deployment | edge | `aeroquanta/vertiport-sim` (`edge/vertiport_node/Dockerfile`) | 1 (the 5 vertiports are fixed places) |
+| `route-service` | Deployment + gRPC Service (NodePort 30051) | cloud | `aeroquanta/route-service` (`cloud/route_service/Dockerfile`) | 1 (owns the command streams) |
 | `control-center` | Deployment + NodePort 30080 | cloud | `aeroquanta/control-center` (`ui/Dockerfile`) | 1 |
 
 Everything lives in the `aeroquanta` namespace.
 
-**1. Turn on Kubernetes (once).** Docker Desktop → Settings → **Kubernetes** → *Enable Kubernetes* → choose **kubeadm** → *Apply*. Wait for the green "Kubernetes running" light. Also give Docker at least **6 GB** of memory (Settings → Resources) if you can. Check:
+**1. Turn on Kubernetes (once).** Docker Desktop → Settings → **Kubernetes** → *Enable Kubernetes* → choose **kubeadm** → *Apply*. Wait for the green "Kubernetes running" light. Also give Docker at least **8 GB** of memory (Settings → Resources) if you can (6 GB works; the Quantum hardware tab's noisy device models need the extra room). Check:
 
 ```bash
 kubectl config use-context docker-desktop
@@ -186,10 +204,20 @@ kubectl get nodes          # one node, STATUS Ready
 **3. Build the images**
 
 ```bash
-./deploy/build-images.sh   # builds aeroquanta/fleet-state-manager, drone-sim, vertiport-sim :0.3.0
+./deploy/build-images.sh   # builds aeroquanta/fleet-state-manager, route-service, drone-sim, vertiport-sim, control-center :0.4.0
 ```
 
 With Docker Desktop (kubeadm) the cluster uses these local images directly; nothing is pushed anywhere.
+
+**3b. Optional: connect IBM Quantum (real QPUs).** Get an API key at https://quantum.cloud.ibm.com (free Open Plan), then:
+
+```bash
+kubectl create namespace aeroquanta --dry-run=client -o yaml | kubectl apply -f -
+kubectl -n aeroquanta create secret generic ibm-quantum --from-literal=IBM_QUANTUM_TOKEN='<your API key>'
+# only if your account has several instances:  --from-literal=IBM_QUANTUM_INSTANCE='<instance CRN or name>'
+```
+
+Without the secret everything else works; the Quantum hardware tab then offers the ideal simulator and the noisy IBM device models.
 
 **4. Deploy everything**
 
@@ -281,11 +309,14 @@ python -m optimization.benchmark                            # greedy vs genetic 
 
 ## Control Center UI
 
-A web page for watching and demoing the whole system. Two tabs:
+A web page for watching and demoing the whole system. Four tabs: **Live operations** (now with the gRPC route
+service card: automatic re-routing switch, *Re-plan all & dispatch*, connected nodes, command round trip, latest
+commands; dispatched routes on the map; bookings made over gRPC outlined on the slot board; Kafka vs gRPC latency
+chart), **Optimizer lab**, **Quantum hardware** and **Evaluation** (both described above). The two original tabs:
 
 **Live operations** — reads the live PostgreSQL tables every second.
 - Map of Denton: every drone (colour = status, click for battery/altitude/destination), trails, optional 150 m separation rings, and the 5 vertiports with free pads and queue length (colour = open / degraded / closed).
-- **Plan now**: runs the optimizer on the live fleet. *Hybrid* shows which solver produced the plan and, if the classical side took over, why. *Compare quantum vs classical* runs greedy, genetic and QAOA on the same fleet; pick which plan to draw. Routes are coloured by altitude layer, dashed when the drone holds first.
+- **What-if planning → Plan now**: runs the optimizer on the live fleet without sending anything. *Hybrid* shows which solver produced the plan and, if the classical side took over, why. *Compare quantum vs classical* runs greedy, genetic and QAOA on the same fleet; pick which plan to draw. Routes are coloured by altitude layer, dashed when the drone holds first.
 - Slot board: every pad's 30 s windows for the next 10 minutes (available / reserved / blocked / not yet published), with the optimizer's landings outlined.
 - Event feed (obstacles, pad blockages, emergencies, low battery) and live charts of message rate and edge→cloud latency.
 
@@ -307,6 +338,104 @@ To point it at the Kubernetes database instead: `PG_DSN=postgresql://aeroquanta:
 
 The map background comes from CARTO/OpenStreetMap and needs internet; everything else (Leaflet, Chart.js) is bundled, so the page works offline apart from the base map.
 
+## Route & schedule service: gRPC + dynamic re-routing (US7, US8)
+
+`cloud/route_service/` is the cloud side of the decision loop. Kafka stays the edge → cloud stream; gRPC carries the
+decisions cloud → edge and their acknowledgements. The contract is `proto/aeroquanta.proto`:
+
+| RPC | Caller | What |
+|---|---|---|
+| `SubscribeCommands` (server stream) | drone node | one stream per simulator pod, for all its drones; receives `RouteCommand`s |
+| `AckCommand` | drone node | `RECEIVED` (at once: measures the round trip), `COMPLETED` (landed on the slot), `MISSED` |
+| `SubscribeBookings` (server stream) | vertiport node | receives `SlotBooking`s (book / cancel) for its vertiports |
+| `ReportBooking` | vertiport node | `ACCEPTED`, `REJECTED` (pad blocked / taken), `CANCELLED` (pad blocked later), `COMPLETED` |
+| `GetStatus`, `Replan`, `SetAutoReplan` | Control Center | status and round-trip times, re-plan now, automatic re-routing on/off |
+
+**The loop (every 3 s, and immediately after a cancelled booking or a missed slot):**
+1. Find drones that need a route: flying with no live assignment, booking rejected or cancelled, slot missed,
+   command never acknowledged, or an emergency declared after it was planned.
+2. Take the 4 most urgent (emergency > low battery > others). 4 drones × 3 options = 12 qubits, so **QAOA runs in the
+   live loop**; routes already flying are passed to the optimizer as obstacles (150 m separation, their slots taken).
+3. Run the hybrid optimizer (QAOA, fallback to genetic), validate the plan, store it (`route_plans`).
+4. Send a `RouteCommand` (`ROUTE`, or `REROUTE` + a `CANCEL` for the old slot) to the drone and a `SlotBooking` to the
+   vertiport; store each in `route_assignments` with its acknowledgement, round trip and booking status.
+
+**At the edge (managed mode, on automatically when `ROUTE_SERVICE_ADDR` is set):** drones hold until their departure
+time, climb to their altitude layer, fly at the speed that meets the planned arrival, hover until the window opens,
+land and report `COMPLETED`. A drone with no slot hovers at its vertiport (fail-safe: lands after 60 s). Vertiports
+accept bookings only for free windows, publish them as `RESERVED`, cancel them when a pad is blocked (the drone is then
+re-routed) and stop simulating random arrivals — their queue now lists the booked inbound drones.
+
+**Check it in Kubernetes**
+
+```bash
+kubectl -n aeroquanta logs deploy/route-service -f     # "plan ... 4/4 drones by qaoa (12 qubits) in 0.4 s"
+kubectl -n aeroquanta logs statefulset/drone-sim | grep gRPC   # "gRPC connected, 7 drones on assigned routes"
+kubectl -n aeroquanta exec deploy/postgres -- psql -U aeroquanta -c \
+  "SELECT kind, status, booking_status, count(*), round(avg(rtt_ms)::numeric,1) AS avg_rtt_ms FROM route_assignments GROUP BY 1,2,3 ORDER BY 4 DESC;"
+```
+
+**Run it without Kubernetes** (docker-compose stack up, Fleet State Manager running):
+
+```bash
+python -m cloud.route_service.server                                      # gRPC on :50051
+python -m edge.vertiport_node.fake_vertiport --route-service localhost:50051
+python -m edge.drone_node.fake_drone --drones 10 --route-service localhost:50051
+ROUTE_SERVICE_ADDR=localhost:50051 python -m ui.server                    # http://localhost:8000
+```
+
+**Closed-loop test** (needs only PostgreSQL; writes simulator messages straight to the tables, everything else is real):
+
+```bash
+python -m tests.closed_loop_test            # 10 drones, 5 min -> PASS + evaluation/results/closed_loop_*.json
+```
+
+It checks that every drone was routed and acknowledged, vertiports accepted the bookings, drones landed inside their
+windows, every plan was valid, no two dispatched routes on one layer came closer than 150 m, and blocked pads led to
+re-routes. To regenerate the gRPC code after editing the proto: `./proto/generate.sh`.
+
+## Real quantum hardware: IBM Quantum
+
+`optimization/quantum/ibm.py` runs the same QAOA circuit on a real IBM quantum processor through Qiskit Runtime
+(`SamplerV2`, with dynamical decoupling). The angles are tuned on the Aer simulator first (free: ~60 circuit
+evaluations), then the tuned circuit is sampled on the target, so one run costs only a few seconds of QPU time
+(the free Open Plan gives 10 minutes per 28 days). Targets:
+
+| Target | Where it runs |
+|---|---|
+| `aer` | Qiskit Aer, ideal (no noise) |
+| `fake:FakeFez`, `fake:FakeTorino`, `fake:FakeBrisbane` | locally, with the noise model and connectivity of a real IBM device (no account needed) |
+| `ibm` / `ibm:<name>` | the least busy real QPU / a named QPU (needs `IBM_QUANTUM_TOKEN`) |
+
+**From the dashboard:** Quantum hardware tab → choose drones (2–6), target and shots → Run. The run shows the circuit
+depth and two-qubit gates after mapping to the device, the share of shots that are valid plans, the probability of the
+optimum, whether the best measured plan is the exact optimum, the QPU time used, and the measured histogram next to
+the ideal one. Real jobs wait in IBM's queue (seconds to hours); the page polls them.
+
+**From the terminal:**
+
+```bash
+python -m optimization.quantum.ibm --check                       # noisy FakeFez model, no account
+export IBM_QUANTUM_TOKEN='<your API key>'                          # then, on real hardware:
+python -m optimization.quantum.ibm --check --target ibm --drones 2
+```
+
+Expect noisy hardware to give far fewer valid samples than the simulator (deeper circuits after routing on the
+device's connectivity); because every sample is decoded and the cheapest valid plan is kept, small problems still
+find the optimum. This gap between simulator and hardware is part of the evaluation.
+
+## Evaluation (US9)
+
+The **Evaluation** tab and these scripts produce the comparison asked for in the proposal:
+
+| Question | Where |
+|---|---|
+| Quantum vs classical: cost, solve time, optimum hits, where QAOA stops | Evaluation tab → *Run benchmark*, or `python -m optimization.benchmark` (CSV) |
+| Kafka (edge → cloud) vs gRPC (cloud → edge) latency | Evaluation tab tiles, live latency chart; `route_assignments.rtt_ms` |
+| Fleet throughput, on-time landings, re-routes, cancelled bookings, missed slots | Evaluation tab; `python -m tests.closed_loop_test` (JSON) |
+| Quantum share of live plans and fallback reasons | Evaluation tab → *Optimizer runs in the live loop* |
+| Simulator vs noisy model vs real QPU | Quantum hardware tab; `python -m optimization.quantum.ibm --check` |
+
 ## Message schemas
 
 | Topic | Schema | Key | Producer |
@@ -327,6 +456,9 @@ Both the publisher and the Fleet State Manager validate every message. Invalid m
 | `vertiport_status` | every vertiport snapshot (summary columns), plus `ingested_at` for latency |
 | `vertiport_state` | latest snapshot per vertiport: status, free pads, queue, pad states (JSONB) |
 | `vertiport_slots` | current bookable slots, one row per pad per 30 s window; stable `slot_id`, past windows removed |
+| `route_plans` | every optimizer run of the route service: trigger, solver, qubits, fallback reason, time, cost, validity |
+| `route_assignments` | every command sent over gRPC: drone → vertiport pad slot at an altitude, ack status and round trip, booking status |
+| `quantum_jobs` | Quantum hardware runs (target, backend, transpiled circuit, measured results) |
 
 ## Configuration
 
@@ -335,6 +467,10 @@ Both the publisher and the Fleet State Manager validate every message. Invalid m
 | `KAFKA_BOOTSTRAP` | `localhost:9092` |
 | `PG_DSN` | `postgresql://aeroquanta:aeroquanta@localhost:5432/aeroquanta` |
 | `TOPIC_TELEMETRY` / `TOPIC_EVENTS` / `TOPIC_VERTIPORT` | `drone.telemetry` / `drone.events` / `vertiport.status` |
+| `ROUTE_SERVICE_ADDR` | unset for the simulators (fly on their own); `localhost:50051` for the Control Center; `route-service:50051` in Kubernetes |
+| `AUTO_REPLAN`, `REPLAN_INTERVAL_S`, `PLAN_BATCH` | `1`, `3`, `4` (route service) |
+| `QUANTUM_TIMEOUT_S`, `MAX_QUBITS` | `10`, `18` (route service's hybrid optimizer) |
+| `IBM_QUANTUM_TOKEN`, `IBM_QUANTUM_INSTANCE` | unset (Control Center; from the optional `ibm-quantum` secret in Kubernetes) |
 
 ## Roadmap
 
@@ -346,9 +482,10 @@ Both the publisher and the Fleet State Manager validate every message. Invalid m
 - [x] **US5** – Quantum route optimizer (QUBO, QAOA on Qiskit Aer)
 - [x] **Control Center UI** – live map, slot board, quantum vs classical, optimizer lab
 - [ ] **US6** – Onboard obstacle detection
-- [ ] **US7** – Low-latency route delivery (gRPC)
-- [ ] **US8** – Dynamic re-routing & priority
-- [ ] **US9** – Performance evaluation
+- [x] **US7** – Low-latency route delivery (gRPC route service, command and booking streams, acknowledgements, round-trip timing)
+- [x] **US8** – Dynamic re-routing & priority (automatic re-planning on cancelled bookings, missed slots, emergencies; routes in flight kept clear)
+- [x] **Real quantum hardware** – QAOA on IBM Quantum QPUs via Qiskit Runtime, noisy device models, dashboard tab
+- [x] **US9** – Evaluation tab, benchmark, closed-loop test, simulator vs hardware runs
 
 ## Troubleshooting
 
@@ -360,5 +497,8 @@ Both the publisher and the Fleet State Manager validate every message. Invalid m
 - **Port 5432 already in use** — a local Postgres is running (e.g. Postgres.app or Homebrew). Stop it (`brew services stop postgresql`) or change the left side of `"5432:5432"` in the compose file and update `PG_DSN`.
 - **`kafka-init` exited with an error** — run `docker compose -f deploy/docker-compose.yml up -d` again; topic creation is safe to repeat. You can also create topics by hand:
   `docker exec aeroquanta-kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --create --if-not-exists --topic drone.telemetry --partitions 6`
+- **gRPC pill says "offline"** — `kubectl -n aeroquanta get pods -l app=route-service` and its logs. The simulators keep flying on their own and reconnect by themselves when it is back.
+- **Route service logs "database error"** right after deploying — Postgres or the Fleet State Manager tables are still starting; it retries every few seconds.
+- **Quantum hardware tab: "could not connect to IBM Quantum"** — check the key (`kubectl -n aeroquanta get secret ibm-quantum`), recreate the secret if needed, then `kubectl -n aeroquanta rollout restart deployment/control-center`. Real jobs can wait in IBM's queue for a long time; the run keeps polling.
 - **E2E test reports message loss** — make sure the Fleet State Manager is running *before* you start the test, and that no other fake drone script is publishing at the same time.
 - **`confluent-kafka` fails to install** — `pip install --upgrade pip`, then retry.
